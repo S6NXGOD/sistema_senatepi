@@ -46,6 +46,11 @@ describe('o que cada coluna aceita', () => {
     expect(oArrastoPodeSoltar('CONCLUIDO', 'PENDENTE')).toBe(true);
     expect(oArrastoPodeSoltar('CONCLUIDO', 'EM_ANDAMENTO')).toBe(true);
     expect(oArrastoPodeSoltar('CANCELADO', 'PENDENTE')).toBe(true);
+    /*
+      Cancelado → Em andamento a rota recusa (TRANSICOES da API: só PENDENTE).
+      O quadro deixava soltar, abria o diálogo e terminava num 400 (28/11/2026).
+    */
+    expect(oArrastoPodeSoltar('CANCELADO', 'EM_ANDAMENTO')).toBe(false);
   });
 
   /**

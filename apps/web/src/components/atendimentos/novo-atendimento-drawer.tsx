@@ -3,7 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { X, Search, Loader2, User, UserCog, Send, FolderInput, AlertTriangle } from 'lucide-react';
+import {
+  X, Search, Loader2, User, Send, FolderInput, AlertTriangle, ArrowRight,
+  Building2, Phone, Mail, Globe, Inbox, CheckCircle2, CalendarClock,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
@@ -12,24 +15,61 @@ import {
   avisoDeNomeRepetido, comoDistinguir, nomeComparavel, nomesRepetidos,
 } from '@/lib/distinguir-filiado';
 import {
-  criarAtendimento, CanalAtendimento, CANAIS, CANAL_LABEL,
+  criarAtendimento, registrarDesfecho, concluirAtendimento, mensagemDaFalha,
+  CanalAtendimento, CANAIS, CANAL_LABEL, DESTINOS_DO_NOVO, efeitoDoDestino, rotuloDoRegistrar,
   ASSUNTO_OUTRO_MAX, erroDoAssunto, limparAssuntoOutro,
+  type DestinoDoNovo,
 } from '@/lib/atendimentos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { AvisoCadastroIncompleto } from '@/components/filiados/aviso-cadastro-incompleto';
 import { PuxarDocumentosModal } from '@/components/anexos/puxar-documentos-modal';
+import { RegistrarDesfechoModal, type AtendimentoParaDesfecho } from '@/components/atendimentos/registrar-desfecho-modal';
+import { WhatsAppIcon } from '@/components/whatsapp-icon';
 import { listarAcervo } from '@/lib/anexos';
-import { useAuth } from '@/lib/auth';
-import { podeEditar } from '@/lib/permissoes';
 import { V } from '@/lib/vocabulario';
 import { cn } from '@/lib/utils';
 
 const inputCls = 'h-12 w-full rounded-md border border-input bg-background px-3 text-base md:h-10 md:text-sm';
 
+/** O ícone de cada canal — reconhecer o botão sem ler a palavra. */
+const ICONE_DO_CANAL: Record<CanalAtendimento, (p: { className?: string }) => JSX.Element> = {
+  PRESENCIAL: (p) => <Building2 {...p} aria-hidden="true" />,
+  WHATSAPP: (p) => <WhatsAppIcon {...p} />,
+  TELEFONE: (p) => <Phone {...p} aria-hidden="true" />,
+  EMAIL: (p) => <Mail {...p} aria-hidden="true" />,
+  SITE: (p) => <Globe {...p} aria-hidden="true" />,
+};
+
+const ICONE_DO_DESTINO: Record<DestinoDoNovo, typeof Inbox> = {
+  FILA: Inbox,
+  RESOLVIDO: CheckCircle2,
+  CONSULTA: CalendarClock,
+};
+
 /**
- * Novo Atendimento (triagem) — registra filiado, canal, assunto (opcional) e a
- * demanda. O desfecho (Resolvido no Ato / Encaminhado) é registrado depois, na
- * listagem; o assunto pode ser classificado ou corrigido depois, na gaveta.
+ * NOVO ATENDIMENTO — quem veio, por onde, o que trouxe, e o que acontece agora.
+ *
+ * ATÉ 28/11/2026 O REGISTRO SÓ PUNHA A DEMANDA NA FILA. Resolver no balcão ou
+ * marcar a consulta exigia, depois de registrar, achar a linha, abrir o menu e
+ * passar pelo "Registrar desfecho" — três telas para o caso mais comum do
+ * balcão, que é a pessoa sair de lá com a consulta marcada.
+ *
+ * Agora a escolha "E agora?" fica aqui, com três saídas:
+ *
+ *  · FICA NA FILA ...... o de sempre, e o padrão (a opção mais leve);
+ *  · RESOLVIDO AQUI .... registra, dá o desfecho e conclui, nas rotas de sempre;
+ *  · MARCAR CONSULTA ... registra e abre, em seguida, a MESMA tela de encaminhar
+ *                         da lista — escala do dia, modalidade, link, choque de
+ *                         agenda e confirmação com WhatsApp. Nada foi duplicado.
+ *
+ * ENCADEAR, E NÃO JUNTAR NUM FORMULÁRIO SÓ — e por quê. O encaminhamento tem
+ * regra de sobra (plantão do dia, link conferido, processo, choque de horário) e
+ * já é testado. Copiá-lo para cá criaria uma segunda implementação, livre para
+ * divergir. E no celular dois passos curtos rolam menos que um comprido.
+ *
+ * O custo honesto: o atendimento nasce ANTES de a consulta ser marcada. Se a
+ * pessoa desiste no segundo passo, ele fica na fila da triagem — que é
+ * exatamente onde deveria estar, e a tela diz isso no botão ("Deixar na fila").
  */
 export function NovoAtendimentoDrawer({
   open, onClose, onCriado, filiadoPre,
@@ -60,11 +100,17 @@ export function NovoAtendimentoDrawer({
   const [descricao, setDescricao] = useState('');
   const [urgente, setUrgente] = useState(false);
   const [urgenteMotivo, setUrgenteMotivo] = useState('');
-  /** A atualização cadastral grava na ficha: sem EDITAR filiados, a API recusaria. */
-  const { user } = useAuth();
-  const podeEditarFiliados = podeEditar(user?.role, user?.permissoes, 'filiados');
-  /** Atendimento recém-criado — abre o "puxar documentos" logo em seguida. */
-  const [criadoId, setCriadoId] = useState<string | null>(null);
+  const [destino, setDestino] = useState<DestinoDoNovo>('FILA');
+  /** "Resolvido aqui": o que foi dito ou feito no balcão. */
+  const [resolucao, setResolucao] = useState('');
+  /** Depois de registrar: a tela de marcar a consulta, ou a de puxar documentos. */
+  const [etapa, setEtapa] = useState<
+    | { tipo: 'FORMULARIO' }
+    | { tipo: 'CONSULTA'; atendimento: AtendimentoParaDesfecho }
+    | { tipo: 'ACERVO'; atendimentoId: string }
+  >({ tipo: 'FORMULARIO' });
+  /** A consulta foi marcada no segundo passo? Decide o que se diz ao sair dele. */
+  const [consultaMarcada, setConsultaMarcada] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -72,7 +118,15 @@ export function NovoAtendimentoDrawer({
       setFiliadoNome(filiadoPre?.nomeCompleto ?? '');
       setBusca(''); setResultados([]);
       setCanal('PRESENCIAL'); setDescricao(''); setAssunto(''); setAssuntoOutro('');
-      setCriadoId(null);
+      /*
+        A URGÊNCIA TAMBÉM ZERA (28/11/2026). O componente fica montado na página
+        entre um registro e outro, e só os outros campos voltavam ao padrão: o
+        atendimento seguinte nascia "urgente", com o motivo do anterior, se
+        ninguém reparasse na chave ligada.
+      */
+      setUrgente(false); setUrgenteMotivo('');
+      setDestino('FILA'); setResolucao('');
+      setEtapa({ tipo: 'FORMULARIO' }); setConsultaMarcada(false);
     }
   }, [open, filiadoPre]);
 
@@ -89,12 +143,8 @@ export function NovoAtendimentoDrawer({
 
   /**
    * A FICHA DO FILIADO, assim que ele é escolhido — para o aviso de cadastro
-   * furado aparecer ANTES de o atendimento ser registrado (21/09/2026).
-   *
-   * É a mesma consulta que o botão "Atualização cadastral" já fazia sob
-   * demanda; agora ela roda sozinha e serve aos dois. Medido na produção: 62%
-   * dos ativos não têm CPF, então na maior parte dos atendimentos há algo a
-   * pedir — e o balcão é o único momento em que pedir é barato.
+   * furado aparecer ANTES de o atendimento ser registrado (21/09/2026). Serve
+   * também ao segundo passo: os telefones dizem por onde o advogado vai ligar.
    */
   const { data: fichaDoFiliado } = useQuery({
     queryKey: ['filiado', filiadoId],
@@ -113,10 +163,15 @@ export function NovoAtendimentoDrawer({
     return () => clearTimeout(t);
   }, [busca]);
 
+  /** Depois de registrar: puxar documentos, se houver o que puxar; senão, acabou. */
+  function terminar(atendimentoId: string) {
+    if (acervo.length > 0) setEtapa({ tipo: 'ACERVO', atendimentoId });
+    else onClose();
+  }
 
   const criar = useMutation({
-    mutationFn: () =>
-      criarAtendimento({
+    mutationFn: async () => {
+      const novo = await criarAtendimento({
         filiadoId,
         canal,
         ...(assunto ? { assunto } : {}),
@@ -126,13 +181,56 @@ export function NovoAtendimentoDrawer({
         descricao: descricao.trim(),
         urgente,
         urgenteMotivo: urgente ? urgenteMotivo.trim() || undefined : undefined,
-      }),
-    onSuccess: (novo: any) => {
-      toast.success('Atendimento registrado!');
+      });
+      /*
+        RESOLVIDO AQUI = as duas rotas de sempre, em sequência: o desfecho e a
+        conclusão. Se a segunda parte falhar, o registro NÃO se perde — ele
+        fica na fila, e a tela diz exatamente isso em vez de um erro genérico.
+      */
+      if (destino === 'RESOLVIDO') {
+        try {
+          await registrarDesfecho(novo.id, { resultado: 'RESOLVIDO_ATO', desfechoObs: resolucao.trim() || undefined });
+          await concluirAtendimento(novo.id, {});
+        } catch (e) {
+          return { novo, falhaAoConcluir: mensagemDaFalha(e, 'Não foi possível concluir agora.') };
+        }
+      }
+      return { novo, falhaAoConcluir: null as string | null };
+    },
+    onSuccess: ({ novo, falhaAoConcluir }) => {
       onCriado();
+      if (destino === 'CONSULTA' && novo?.id) {
+        setEtapa({
+          tipo: 'CONSULTA',
+          atendimento: {
+            id: novo.id,
+            numero: novo.numero,
+            descricao: novo.descricao ?? descricao.trim(),
+            assunto: novo.assunto ?? null,
+            assuntoOutro: novo.assuntoOutro ?? null,
+            filiado: { id: filiadoId, nomeCompleto: filiadoNome },
+            recemRegistrado: true,
+            telefones: fichaDoFiliado
+              ? { telefonePrincipal: fichaDoFiliado.telefonePrincipal, telefoneSecundario: fichaDoFiliado.telefoneSecundario }
+              : null,
+          },
+        });
+        return;
+      }
+      if (falhaAoConcluir) {
+        toast.error(`O atendimento foi registrado, mas não deu para concluir: ${falhaAoConcluir} Ele ficou na fila da triagem.`);
+        onClose();
+        return;
+      }
+      if (destino === 'RESOLVIDO') {
+        toast.success('Atendimento registrado e concluído.');
+        onClose();
+        return;
+      }
+      toast.success('Atendimento registrado. Está na fila da triagem.');
       // Se o filiado já entregou documentos antes, o passo seguinte é escolher
       // quais valem para esta demanda — em vez de pedir upload do que já existe.
-      if (acervo.length > 0 && novo?.id) setCriadoId(novo.id);
+      if (novo?.id) terminar(novo.id);
       else onClose();
     },
     onError: (e: any) => {
@@ -159,14 +257,32 @@ export function NovoAtendimentoDrawer({
 
   // Atendimento já registrado: o formulário sai de cena e entra a escolha dos
   // documentos do acervo. Fechar aqui encerra o fluxo (puxar é opcional).
-  if (criadoId) {
+  if (etapa.tipo === 'ACERVO') {
     return (
       <PuxarDocumentosModal
         open
-        onClose={() => { setCriadoId(null); onClose(); }}
+        onClose={() => { setEtapa({ tipo: 'FORMULARIO' }); onClose(); }}
         filiadoId={filiadoId}
-        alvo={{ atendimentoId: criadoId }}
-        chaveCache={['anexos', criadoId]}
+        alvo={{ atendimentoId: etapa.atendimentoId }}
+        chaveCache={['anexos', etapa.atendimentoId]}
+      />
+    );
+  }
+
+  // Segundo passo do "Marcar consulta": a mesma tela de encaminhar da lista.
+  if (etapa.tipo === 'CONSULTA') {
+    const at = etapa.atendimento;
+    return (
+      <RegistrarDesfechoModal
+        open
+        atendimento={at}
+        onRegistrado={() => { setConsultaMarcada(true); onCriado(); }}
+        onClose={() => {
+          if (!consultaMarcada) {
+            toast.info('O atendimento ficou na fila da triagem. A consulta pode ser marcada depois, pela lista.');
+          }
+          terminar(at.id);
+        }}
       />
     );
   }
@@ -184,7 +300,7 @@ export function NovoAtendimentoDrawer({
           <div className="flex items-center justify-between gap-2 border-b py-4 pl-5 pr-2">
             <div className="min-w-0">
               <h3 id="novo-atendimento-titulo" className="text-lg font-bold">Novo Atendimento</h3>
-              <p className="text-sm text-muted-foreground">Registre a demanda do {V.filiado}</p>
+              <p className="text-sm text-muted-foreground">Quem veio, por onde e o que precisa</p>
             </div>
             <button
               type="button"
@@ -196,7 +312,7 @@ export function NovoAtendimentoDrawer({
             </button>
           </div>
 
-          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          <div className="flex-1 space-y-5 overflow-y-auto p-5">
             {/* Filiado */}
             <div className="space-y-1.5">
               <label className="text-sm font-medium">{V.Filiado} *</label>
@@ -212,26 +328,9 @@ export function NovoAtendimentoDrawer({
                     )}
                   </div>
                   {/*
-                    "ATUALIZAÇÃO CADASTRAL" SAIU (22/09/2026). Era um segundo
-                    formulário de 29 campos para o mesmo cadastro, ao lado de
-                    "Preencher aqui, com o filiado" — duas portas para a mesma
-                    coisa, e uma delas uma implementação paralela, livre para
-                    divergir. Ficou a do aviso, que é o `FiliadoForm` em passos.
-
-                    O botão só existia quando faltava algo? Não: ele aparecia
-                    sempre. Agora a porta de edição acompanha o aviso — e quando
-                    não falta nada, não há o que atualizar com o filiado na
-                    linha. A ficha completa continua a um clique em Filiados.
-                  */}
-                  {/*
                     O CADASTRO FURADO É COBRADO AQUI, com o filiado do outro
                     lado da linha. Ver `AvisoCadastroIncompleto`: some quando
-                    não falta nada, e traz as duas saídas reais.
-                  */}
-                  {/*
-                    O ENVIO ABRE EM MODAL, por dentro do próprio aviso — tirar a
-                    triagem do meio do atendimento para mandar um link é o jeito
-                    mais rápido de o link não ser mandado.
+                    não falta nada, e traz as duas saídas reais (22/09/2026).
                   */}
                   <AvisoCadastroIncompleto
                     filiado={fichaDoFiliado}
@@ -258,16 +357,10 @@ export function NovoAtendimentoDrawer({
                   </div>
                   {/*
                     DUAS FICHAS COM O MESMO NOME PRECISAM PARECER DIFERENTES —
-                    22/09/2026.
-
-                    A linha de apoio mostrava só o CPF mascarado, e 62% dos
-                    ativos não têm CPF: sem ele, ficava VAZIA, e duas fichas
-                    homônimas apareciam iguaizinhas. Foi assim que o dono topou
-                    com duas "ÉRICA CINARA FRAZÃO PESSOA" sem ter como escolher.
-
-                    `comoDistinguir` mostra o dado mais forte que a ficha tem, e
-                    acrescenta a matrícula SÓ quando o nome se repete na lista.
-                    Ver o porquê de não ser "duplicata" em `distinguir-filiado`.
+                    22/09/2026. `comoDistinguir` mostra o dado mais forte que a
+                    ficha tem, e acrescenta a matrícula SÓ quando o nome se repete
+                    na lista. Ver o porquê de não ser "duplicata" em
+                    `distinguir-filiado`.
                   */}
                   {resultados.length > 0 && (() => {
                     const repetidos = nomesRepetidos(resultados);
@@ -300,13 +393,37 @@ export function NovoAtendimentoDrawer({
               )}
             </div>
 
-            {/* Canal */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium">Canal de Atendimento *</label>
-              <select className={inputCls} value={canal} onChange={(e) => setCanal(e.target.value as CanalAtendimento)}>
-                {CANAIS.map((c) => <option key={c} value={c}>{CANAL_LABEL[c]}</option>)}
-              </select>
-            </div>
+            {/*
+              POR ONDE CHEGOU — botões de um toque, e não um select (28/11/2026).
+              São cinco opções fixas: à vista, um toque escolhe; no select, eram
+              dois toques e uma roda de opções no celular para trocar o padrão.
+            */}
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1.5 text-sm font-medium">Por onde chegou *</legend>
+              <div className="flex flex-wrap gap-2">
+                {CANAIS.map((c) => {
+                  const Icone = ICONE_DO_CANAL[c];
+                  const sel = canal === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={sel}
+                      onClick={() => setCanal(c)}
+                      className={cn(
+                        'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3.5 text-sm transition-colors md:min-h-9',
+                        sel
+                          ? 'border-brand-700 bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-700 dark:border-brand-400 dark:bg-brand-900/20 dark:text-brand-200 dark:ring-brand-400'
+                          : 'border-input text-foreground/80 hover:bg-muted',
+                      )}
+                    >
+                      <Icone className="h-4 w-4 shrink-0" />
+                      {CANAL_LABEL[c]}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
 
             {/* Assunto — o que o relatório soma. Ver o comentário do estado. */}
             <div className="space-y-1.5">
@@ -319,7 +436,7 @@ export function NovoAtendimentoDrawer({
                 value={assunto}
                 onChange={(e) => setAssunto(e.target.value)}
               >
-                {/* O "depois" agora existe: a gaveta e o desfecho classificam. */}
+                {/* O "depois" existe: a gaveta e o desfecho classificam. */}
                 <option value="">Classificar depois</option>
                 {ASSUNTOS.map((a) => (
                   <option key={a} value={a}>{ASSUNTO_LABEL[a]}</option>
@@ -339,37 +456,37 @@ export function NovoAtendimentoDrawer({
                     placeholder="Ex.: aposentadoria, plano de saúde"
                   />
                   <p className="text-xs text-muted-foreground">
-                    Em poucas palavras. Os detalhes vão na descrição logo abaixo.
+                    Em poucas palavras. Os detalhes vão na demanda logo abaixo.
                   </p>
                 </div>
               )}
             </div>
 
-            {/* Descrição */}
+            {/* Demanda */}
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Descrição / Demanda *</label>
-              <textarea className="min-h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm" placeholder="Descreva o motivo do atendimento…" value={descricao} onChange={(e) => setDescricao(e.target.value)} />
+              <label className="text-sm font-medium" htmlFor="novo-atendimento-demanda">Demanda *</label>
+              <textarea
+                id="novo-atendimento-demanda"
+                className="min-h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm"
+                placeholder="O que a pessoa trouxe ou precisa…"
+                value={descricao}
+                onChange={(e) => setDescricao(e.target.value)}
+              />
             </div>
 
             {/*
-              URGENTE NA TRIAGEM — e por quê.
-
-              É no balcão que se descobre que o caso tem prazo curto, e este era o
-              único dos três lugares (triagem, agenda, processo) sem onde registrar
-              isso: a informação ficava na cabeça de quem atendeu e morria ali.
-              O que é marcado aqui É HERDADO pela atividade da agenda e pelo caso
-              que nascerem desta demanda — quem marcou no balcão não precisa
-              remarcar duas telas adiante.
-
-              O motivo é obrigatório pelo mesmo motivo de sempre: urgência sem
-              justificativa não se revisa, ninguém desmarca, e em poucos meses
-              metade da fila está urgente — que é o mesmo que nada estar.
+              URGENTE NA TRIAGEM — é no balcão que se descobre que o caso tem
+              prazo curto. O que é marcado aqui É HERDADO pela atividade da
+              agenda e pelo caso que nascerem desta demanda. O motivo é
+              obrigatório: urgência sem justificativa não se revisa, e em poucos
+              meses metade da fila está urgente — que é o mesmo que nada estar.
             */}
             <div className={cn('rounded-lg border transition-colors', urgente && 'border-red-300 bg-red-50/50 dark:border-red-900/50 dark:bg-red-950/20')}>
               <button
                 type="button"
                 onClick={() => setUrgente((v) => !v)}
-                className="flex w-full items-center justify-between p-3 text-left transition-colors hover:bg-muted/40"
+                aria-pressed={urgente}
+                className="flex min-h-11 w-full items-center justify-between p-3 text-left transition-colors hover:bg-muted/40"
               >
                 <span className="flex items-center gap-2 text-sm font-medium">
                   <AlertTriangle className={cn('h-4 w-4', urgente ? 'text-red-600' : 'text-muted-foreground')} />
@@ -397,17 +514,69 @@ export function NovoAtendimentoDrawer({
                 </div>
               )}
             </div>
+
+            {/*
+              E AGORA? — a decisão que antes exigia achar a linha e abrir outro
+              modal. A frase embaixo diz o efeito ANTES do clique: o botão do
+              rodapé muda de nome junto, para nunca prometer uma coisa e fazer
+              outra.
+            */}
+            <fieldset className="space-y-2">
+              <legend className="mb-1.5 text-sm font-medium">E agora?</legend>
+              <div className="grid grid-cols-3 gap-2">
+                {DESTINOS_DO_NOVO.map(({ valor, rotulo }) => {
+                  const Icone = ICONE_DO_DESTINO[valor];
+                  const sel = destino === valor;
+                  return (
+                    <button
+                      key={valor}
+                      type="button"
+                      aria-pressed={sel}
+                      onClick={() => setDestino(valor)}
+                      className={cn(
+                        'flex min-h-16 flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center text-[13px] leading-tight transition-colors',
+                        sel
+                          ? 'border-brand-700 bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-700 dark:border-brand-400 dark:bg-brand-900/20 dark:text-brand-200 dark:ring-brand-400'
+                          : 'border-input text-foreground/80 hover:bg-muted',
+                      )}
+                    >
+                      <Icone className={cn('h-4 w-4 shrink-0', sel ? 'text-brand-700 dark:text-brand-300' : 'text-muted-foreground')} aria-hidden="true" />
+                      {rotulo}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground" aria-live="polite">{efeitoDoDestino(destino)}</p>
+              {destino === 'RESOLVIDO' && (
+                <div className="space-y-1.5 pt-1">
+                  <label className="text-sm font-medium" htmlFor="novo-atendimento-resolucao">
+                    O que foi resolvido? <span className="font-normal text-muted-foreground">(opcional)</span>
+                  </label>
+                  <textarea
+                    id="novo-atendimento-resolucao"
+                    className="min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm"
+                    placeholder="Ex.: orientado a levar o contracheque ao RH na segunda"
+                    value={resolucao}
+                    onChange={(e) => setResolucao(e.target.value)}
+                  />
+                </div>
+              )}
+            </fieldset>
           </div>
 
           <div className="flex justify-end gap-2 border-t bg-muted/30 p-4">
             <Button variant="outline" onClick={onClose} disabled={criar.isPending}>Cancelar</Button>
             <Button onClick={registrar} disabled={criar.isPending || !filiadoId}>
-              {criar.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Registrar
+              {criar.isPending
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : destino === 'CONSULTA'
+                  ? <ArrowRight className="h-4 w-4" />
+                  : destino === 'RESOLVIDO' ? <CheckCircle2 className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+              {rotuloDoRegistrar(destino)}
             </Button>
           </div>
         </div>
       </div>
-
     </>
   );
 }

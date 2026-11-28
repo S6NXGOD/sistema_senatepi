@@ -163,7 +163,7 @@ export function ListaPorDia({
   onAbrir: (c: Compromisso) => void;
   onEditar: (c: Compromisso) => void;
   onVerTriagem: (atendimentoId: string) => void;
-  onAcao: (id: string, status: StatusCompromisso) => void;
+  onAcao: (c: Compromisso, status: StatusCompromisso) => void;
   onConcluir: (c: Compromisso) => void;
   onCancelar: (c: Compromisso) => void;
   onRemarcar: (c: Compromisso) => void;

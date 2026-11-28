@@ -33,6 +33,16 @@ export class AtendimentosController {
   }
 
   /**
+   * Quantos em cada atalho da lista ("Com a triagem", "Aguardando a consulta"…),
+   * sobre o mesmo recorte dos outros filtros. Declarada ANTES de `:id`: depois
+   * dela, "contagem" seria lido como o id de um atendimento.
+   */
+  @Get('contagem')
+  contagem(@Query() query: ListAtendimentosQueryDto, @CurrentUser('id') userId: string) {
+    return this.service.contagem(query, userId);
+  }
+
+  /**
    * Plantão do dia da consulta e quem pode receber o encaminhamento.
    * Declarada ANTES de `:id`. Mora aqui, e não em /escalas, para que quem
    * registra o desfecho alcance o que o desfecho precisa — ver o serviço.

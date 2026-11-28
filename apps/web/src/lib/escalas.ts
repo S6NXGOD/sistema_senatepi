@@ -141,6 +141,27 @@ export function estaNoHorario(p: { horaInicio: string; horaFim: string }, agora:
   return hhmm >= p.horaInicio && hhmm <= p.horaFim;
 }
 
+/**
+ * O TURNO COBRE A HORA DA CONSULTA? (28/11/2026)
+ *
+ * `estaNoHorario` responde "está de plantão AGORA", e serve ao painel. Marcando
+ * consulta, a pergunta é outra: a hora em que ela VAI acontecer. O modal de
+ * encaminhar usava a de agora — às 8h, marcando para as 15h de hoje, destacava
+ * quem estava no turno da manhã e deixava sem marca quem atenderia de fato.
+ *
+ * Início incluído, fim excluído: a consulta que começa às 17:00 num turno até
+ * as 17:00 já cai fora dele.
+ */
+export function turnoCobre(p: { horaInicio: string; horaFim: string }, hhmm: string): boolean {
+  return hhmm >= p.horaInicio && hhmm < p.horaFim;
+}
+
+/** Quem cobre a hora vem primeiro; dentro de cada grupo, a ordem que veio. */
+export function plantaoPelaHora<T extends { horaInicio: string; horaFim: string }>(plantao: T[], hhmm: string | null): T[] {
+  if (!hhmm) return plantao;
+  return [...plantao.filter((p) => turnoCobre(p, hhmm)), ...plantao.filter((p) => !turnoCobre(p, hhmm))];
+}
+
 // ---------------------------------------------------------------------------
 // Dias de calendário (texto "YYYY-MM-DD", sem fuso — data pura)
 // ---------------------------------------------------------------------------

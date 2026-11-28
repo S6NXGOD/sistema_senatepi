@@ -646,11 +646,16 @@ function AgendaConteudo() {
    * SAIR DE UMA COLUNA FECHADA É REABRIR, e reabrir apaga o desfecho do cartão
    * — passa pelo diálogo. Iniciar e voltar para pendente a partir de uma
    * atividade ABERTA continuam num toque só: não apagam nada.
+   *
+   * O CARTÃO VEM JUNTO, e não só o id (28/11/2026). A versão anterior procurava
+   * o cartão nos dados do QUADRO; na lista "Todas", no dia escolhido do
+   * calendário e na gaveta aberta por link, ele vem de outras consultas — não
+   * era achado, e o "Reabrir" caía direto no PATCH: o desfecho sumia sem o
+   * diálogo que pergunta se era só para corrigir o rótulo.
    */
-  const onAcao = (id: string, s: StatusCompromisso) => {
-    const c = compromissos.find((x) => x.id === id);
-    if (c && estaFechado(c.status)) return onReabrir(c, s);
-    status.mutate({ id, status: s });
+  const onAcao = (c: Compromisso, s: StatusCompromisso) => {
+    if (estaFechado(c.status)) return onReabrir(c, s);
+    status.mutate({ id: c.id, status: s });
   };
   const onReabrir = (c: Compromisso, destino: StatusCompromisso) => {
     setDetalheId(null);

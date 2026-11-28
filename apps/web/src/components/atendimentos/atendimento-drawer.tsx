@@ -67,6 +67,8 @@ export function AtendimentoDrawer({
   */
   const podeEditar = podeEditarModulo(user?.role, user?.permissoes, 'atendimentos');
   const podeVerAgenda = podeVer(user?.role, user?.permissoes, 'agenda');
+  /** O processo vinculado vira link só para quem pode abrir Processos. */
+  const veProcessos = podeVer(user?.role, user?.permissoes, 'processos');
   const podeEditarFiliados = podeEditarModulo(user?.role, user?.permissoes, 'filiados');
   /*
     CONCLUIR, CANCELAR E REABRIR ABREM DIÁLOGO (14/09/2026). Eram seis toques
@@ -174,9 +176,22 @@ export function AtendimentoDrawer({
                 >
                   <WhatsAppIcon className="h-4 w-4" /> WhatsApp
                 </Button>
-                {/* Ver o mesmo comentário no `novo-atendimento-drawer`: o
-                    formulário paralelo saiu, e a porta de edição mora no aviso
-                    de cadastro incompleto, logo abaixo. */}
+                {/*
+                  A HISTÓRIA INTEIRA DO FILIADO A UM TOQUE (28/11/2026). O dossiê
+                  — processos, atendimentos, agenda e documentos numa linha do
+                  tempo — só abria pelo botão da ficha, e quem atende no balcão
+                  precisa dele justamente aqui. Vai pela URL (`?dossie=1`), e não
+                  como gaveta sobre gaveta: duas gavetas da direita empilhadas são
+                  o terreno de `modal-dentro-de-gaveta` e `caixa-fecha-sozinho`.
+                */}
+                {filiado.id && (
+                  <Link
+                    href={`/filiados/${filiado.id}?dossie=1`}
+                    className={cn(buttonVariants({ variant: 'outline' }))}
+                  >
+                    <History className="h-4 w-4" aria-hidden="true" /> Dossiê
+                  </Link>
+                )}
               </div>
               {!celularLink && (
                 <p className="mt-2 text-xs text-muted-foreground">
@@ -301,8 +316,24 @@ export function AtendimentoDrawer({
                   )}
 
                   <p className="text-sm text-muted-foreground">{at.tipoEncaminhamento ? TIPO_ENC_LABEL[at.tipoEncaminhamento] : '—'}</p>
+                  {/*
+                    O PROCESSO VINCULADO ABRE O PROCESSO (28/11/2026). Era texto
+                    — o número e a classe —, e conferir o andamento pedia copiar
+                    o NPU e procurá-lo em Processos. `?processo=<id>` abre a ficha
+                    direto, pelo mesmo atalho que a agenda e o painel já usam.
+                  */}
                   {at.processo && (
-                    <p className="flex items-center gap-1.5 text-sm"><Gavel className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> {formatNPU(at.processo.numeroCNJ)}{at.processo.classeProcessual ? ` · ${at.processo.classeProcessual}` : ''}</p>
+                    veProcessos ? (
+                      <Link
+                        href={`/processos?processo=${at.processo.id}`}
+                        className="flex w-fit items-center gap-1.5 text-sm text-brand-800 underline-offset-2 hover:underline dark:text-brand-300"
+                      >
+                        <Gavel className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {formatNPU(at.processo.numeroCNJ)}{at.processo.classeProcessual ? ` · ${at.processo.classeProcessual}` : ''}
+                      </Link>
+                    ) : (
+                      <p className="flex items-center gap-1.5 text-sm"><Gavel className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> {formatNPU(at.processo.numeroCNJ)}{at.processo.classeProcessual ? ` · ${at.processo.classeProcessual}` : ''}</p>
+                    )
                   )}
                   {/* O texto gravado no desfecho é histórico: quem cuida HOJE vem da consulta. */}
                   {consultas.length === 0 && at.responsavel && (
@@ -346,6 +377,7 @@ export function AtendimentoDrawer({
                         id: at.id, numero: at.numero, descricao: at.descricao,
                         assunto: at.assunto, assuntoOutro: at.assuntoOutro ?? null,
                         filiado: { id: filiado.id, nomeCompleto: filiado.nomeCompleto },
+                        telefones: { telefonePrincipal: filiado.telefonePrincipal, telefoneSecundario: filiado.telefoneSecundario },
                       });
                       onClose();
                     }}
@@ -366,6 +398,7 @@ export function AtendimentoDrawer({
                         id: at.id, numero: at.numero, descricao: at.descricao,
                         assunto: at.assunto, assuntoOutro: at.assuntoOutro ?? null,
                         filiado: { id: filiado.id, nomeCompleto: filiado.nomeCompleto },
+                        telefones: { telefonePrincipal: filiado.telefonePrincipal, telefoneSecundario: filiado.telefoneSecundario },
                         novaConsulta: true,
                       });
                       onClose();

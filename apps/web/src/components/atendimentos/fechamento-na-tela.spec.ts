@@ -124,7 +124,8 @@ describe('a triagem não responde mais pelo advogado', () => {
   });
 
   it('a lista filtra pela fila e a chave da consulta acompanha o filtro', () => {
-    expect(PAGINA).toContain('filtroDoSeletorDeStatus(e.target.value as ValorDoSeletorDeStatus)');
+    // 28/11/2026: o select de status virou atalhos com o número — a mesma regra, outro gesto.
+    expect(PAGINA).toContain('const f = filtroDoSeletorDeStatus(at.valor);');
     // 15/09/2026: o "Só os meus" (`atendente`) entrou no filtro, então entra na chave e na volta à página 1.
     expect(PAGINA).toContain("queryKey: ['atendimentos', buscaDeb, status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente, page]");
     expect(PAGINA).toContain('useEffect(() => { setPage(1); }, [status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente]);');

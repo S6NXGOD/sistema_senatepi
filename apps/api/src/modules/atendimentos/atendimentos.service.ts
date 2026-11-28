@@ -1054,11 +1054,17 @@ export class AtendimentosService {
   // Listagem
   // -------------------------------------------------------------------------
 
-  async listar(q: ListAtendimentosQueryDto, usuarioId?: string | null, agora: Date = new Date()) {
-    const page = Math.max(1, Number(q.page) || 1);
-    const pageSize = Math.min(100, Math.max(5, Number(q.pageSize) || 20));
+  /**
+   * O RECORTE DA LISTA SEM A SITUAÇÃO — a mesma régua para listar e para contar.
+   *
+   * Busca, canal, assunto, desfecho, período e "só os meus". A situação (status
+   * e fila) fica de fora porque é exatamente o que os atalhos da tela escolhem:
+   * cada atalho conta "este recorte, nesta situação". Se a lista e a contagem
+   * montassem o filtro cada uma do seu jeito, o número do atalho e a lista que
+   * ele abre discordariam no primeiro filtro novo.
+   */
+  private recorteDaLista(q: ListAtendimentosQueryDto, usuarioId?: string | null): Prisma.AtendimentoWhereInput[] {
     const busca = q.busca?.trim();
-
     const and: Prisma.AtendimentoWhereInput[] = [];
     /*
       "COMIGO" É O MESMO RECORTE DO NÚMERO DO BALCÃO (15/09/2026). O painel conta
@@ -1070,7 +1076,6 @@ export class AtendimentosService {
     */
     if (q.atendente === 'me') and.push({ atendentePorId: usuarioId || '__sem_usuario__' });
     if (q.desfecho) and.push({ desfecho: q.desfecho });
-    if (q.status) and.push({ status: q.status });
     if (q.canal) and.push({ canal: q.canal });
     if (q.assunto) and.push({ assunto: q.assunto });
     if (busca) {
@@ -1092,6 +1097,57 @@ export class AtendimentosService {
     }
     const range = this.intervaloDatas(q.dataInicio, q.dataFim);
     if (range) and.push({ createdAt: range });
+    return and;
+  }
+
+  /**
+   * QUANTOS EM CADA ATALHO DA TRIAGEM (28/11/2026).
+   *
+   * A lista trocou o select de status por atalhos — "Com a triagem 3",
+   * "Aguardando a consulta 5" —, o mesmo gesto das abas da Agenda. O número é o
+   * que dá sentido ao atalho: quem abre a tela de manhã vê quanto está com ela
+   * sem precisar entrar em cada recorte.
+   *
+   * A fila não é coluna (depende do relógio e da consulta), então os pendentes
+   * são lidos e separados pela MESMA `filaDoAtendimento` da lista, com o mesmo
+   * `agora`. Medido em 07/10/2026: 35 atendimentos na casa inteira — ler os
+   * pendentes é barato, e contar pela regra é o único jeito de o atalho e a
+   * lista que ele abre dizerem o mesmo número.
+   *
+   * `status` e `fila` da consulta são ignorados de propósito: o atalho conta a
+   * situação que ELE escolhe, sobre o recorte dos outros filtros.
+   */
+  async contagem(q: ListAtendimentosQueryDto, usuarioId?: string | null, agora: Date = new Date()) {
+    const and = this.recorteDaLista(q, usuarioId);
+    const naSituacao = (status: StatusAtendimento): Prisma.AtendimentoWhereInput => ({ AND: [...and, { status }] });
+    const [todos, concluidos, cancelados, pendentes] = await this.prisma.$transaction([
+      this.prisma.atendimento.count({ where: and.length ? { AND: and } : {} }),
+      this.prisma.atendimento.count({ where: naSituacao(StatusAtendimento.CONCLUIDO) }),
+      this.prisma.atendimento.count({ where: naSituacao(StatusAtendimento.CANCELADO) }),
+      this.prisma.atendimento.findMany({
+        where: naSituacao(StatusAtendimento.PENDENTE),
+        select: {
+          status: true,
+          desfecho: true,
+          compromissos: { where: { origemDesfechoId: null }, select: SELECT_CONSULTA_DO_ENCAMINHAMENTO },
+        },
+      }),
+    ]);
+    let triagem = 0;
+    let consulta = 0;
+    for (const { compromissos, ...at } of pendentes) {
+      if (filaDoAtendimento(at, compromissos, agora)?.fila === 'CONSULTA') consulta++;
+      else triagem++;
+    }
+    return { todos, pendentes: pendentes.length, triagem, consulta, concluidos, cancelados };
+  }
+
+  async listar(q: ListAtendimentosQueryDto, usuarioId?: string | null, agora: Date = new Date()) {
+    const page = Math.max(1, Number(q.page) || 1);
+    const pageSize = Math.min(100, Math.max(5, Number(q.pageSize) || 20));
+
+    const and = this.recorteDaLista(q, usuarioId);
+    if (q.status) and.push({ status: q.status });
     const where: Prisma.AtendimentoWhereInput = and.length ? { AND: and } : {};
 
     const select = {

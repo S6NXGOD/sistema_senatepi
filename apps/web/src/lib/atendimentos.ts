@@ -418,7 +418,8 @@ export function rotuloDoStatus(a: { status: StatusAtendimento; fila?: FilaNaResp
  *                               foi", não "há quanto tempo espera".
  */
 export type TempoDoAtendimento =
-  | { tipo: 'ESPERA'; desde: string }
+  /** `desdeA: 'CONSULTA'` — conta da consulta que ficou sem registro, não do balcão. */
+  | { tipo: 'ESPERA'; desde: string; desdeA?: 'CONSULTA' }
   | { tipo: 'CONSULTA'; quando: string }
   | { tipo: 'DATA'; quando: string };
 
@@ -434,8 +435,20 @@ export function tempoDoAtendimento(a: {
     Tendo data de consulta, existe um compromisso na agenda de alguém, e a
     triagem não tem o que fazer até ele acontecer.
   */
-  if (filaDe(a)?.fila === 'CONSULTA' && a.encaminhamento?.inicio) {
+  const fila = filaDe(a);
+  if (fila?.fila === 'CONSULTA' && a.encaminhamento?.inicio) {
     return { tipo: 'CONSULTA', quando: a.encaminhamento.inicio };
+  }
+  /*
+    A CONSULTA QUE FICOU SEM REGISTRO CONTA DELA, NÃO DO BALCÃO (28/11/2026).
+
+    Ela volta para a triagem dois dias úteis depois da data marcada, e a coluna
+    seguia contando desde o REGISTRO: um atendimento de 30 dias atrás, com a
+    consulta perdida há 3, aparecia "há 30 dias" — como se a triagem estivesse
+    parada há um mês, quando a bola só voltou para ela há três dias.
+  */
+  if (fila?.motivo === 'CONSULTA_SEM_REGISTRO' && a.encaminhamento?.inicio) {
+    return { tipo: 'ESPERA', desde: a.encaminhamento.inicio, desdeA: 'CONSULTA' };
   }
   return { tipo: 'ESPERA', desde: a.createdAt };
 }
@@ -462,13 +475,13 @@ export function tempoDoAtendimento(a: {
 export type EstadoDoTempo =
   | { tipo: 'NADA' }
   | { tipo: 'CONSULTA'; quando: string }
-  | { tipo: 'ESPERA'; desde: string; dias: number };
+  | { tipo: 'ESPERA'; desde: string; dias: number; desdeA?: 'CONSULTA' };
 
 export function estadoDoTempoNaListagem(t: TempoDoAtendimento, dias: number): EstadoDoTempo {
   if (t.tipo === 'DATA') return { tipo: 'NADA' };
   if (t.tipo === 'CONSULTA') return { tipo: 'CONSULTA', quando: t.quando };
   if (dias <= 0) return { tipo: 'NADA' };
-  return { tipo: 'ESPERA', desde: t.desde, dias };
+  return { tipo: 'ESPERA', desde: t.desde, dias, ...(t.desdeA ? { desdeA: t.desdeA } : {}) };
 }
 
 export function oSeloDeSituacaoAcrescenta(a: {
@@ -973,6 +986,102 @@ export function dataJaPassou(dataConsulta: string, agora: Date = new Date()): bo
   if (!dataConsulta) return false;
   const d = new Date(dataConsulta);
   return !Number.isNaN(d.getTime()) && d.getTime() < agora.getTime();
+}
+
+/**
+ * A HORA EM QUE A CONSULTA VAI CAIR ("HH:MM") — a digitada, ou as 9h do dia
+ * padrão, que é o que o servidor grava quando o campo fica em branco
+ * (`inicioPadraoDaConsulta`). É contra esta hora, e não contra a de agora, que
+ * o plantão do dia é conferido (`turnoCobre`).
+ */
+export function horaDaConsulta(dataConsulta: string): string {
+  const m = /T(\d{2}:\d{2})/.exec(dataConsulta ?? '');
+  return m ? m[1] : '09:00';
+}
+
+/**
+ * Um telefone do cadastro (texto livre) → "(86) 99929-0174", para LER. O DDI e o
+ * zero de operadora saem pela mesma régua do WhatsApp; o que não der para ler
+ * volta como veio, em vez de virar um número errado bem formatado.
+ */
+export function telefoneParaLer(t: string | null | undefined): string | null {
+  const bruto = (t ?? '').trim();
+  if (!bruto) return null;
+  let d = bruto.replace(/\D/g, '').replace(/^0+/, '');
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return bruto;
+}
+
+/**
+ * POR ONDE O ADVOGADO CHEGA AO FILIADO NUMA CONSULTA A DISTÂNCIA (28/11/2026).
+ *
+ * Por telefone, o sistema liga para o número do CADASTRO — a mensagem do
+ * WhatsApp já dizia "ligaremos para este número" —, mas a tela de marcar não
+ * mostrava QUAL número, nem avisava quando não havia nenhum. Descobria-se na
+ * hora da consulta, com o advogado sem ter para onde ligar.
+ *
+ * O momento de pedir o número é este: o filiado está no balcão ou na linha.
+ * Por isso a falta é dita ANTES de marcar, e não só na confirmação.
+ */
+export function contatoDaConsultaRemota(
+  modalidade: ModalidadeConsulta,
+  filiado: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null | undefined,
+): { falta: boolean; texto: string } | null {
+  if (modalidade === 'SEDE' || !filiado) return null;
+  if (modalidade === 'TELEFONE') {
+    const fone = telefoneParaLer(filiado.telefonePrincipal) ?? telefoneParaLer(filiado.telefoneSecundario);
+    return fone
+      ? { falta: false, texto: `O advogado vai ligar para ${fone}, o telefone do cadastro. Confira com o ${V.filiado} se é esse.` }
+      : { falta: true, texto: `O cadastro não tem telefone. Peça o número agora e atualize a ficha — sem ele, não há para onde ligar.` };
+  }
+  const celular = celularParaWhatsApp(filiado.telefonePrincipal, filiado.telefoneSecundario);
+  return celular
+    ? { falta: false, texto: `O link da chamada pode ir pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` }
+    : { falta: true, texto: `O cadastro não tem celular: o link vai ter de chegar ao ${V.filiado} por outro meio. Se ele estiver aí, peça o número.` };
+}
+
+/*
+  O QUE ACONTECE DEPOIS DE REGISTRAR — escolhido no próprio "Novo atendimento"
+  (28/11/2026).
+
+  Até aqui o registro só punha a demanda na fila. Resolver no balcão ou marcar
+  a consulta exigia achar a linha, abrir o menu e passar por um segundo modal:
+  três telas para o caso mais comum do balcão, que é a pessoa sair de lá com
+  a consulta marcada. Agora a escolha é feita onde a demanda nasce.
+
+  A FILA CONTINUA SENDO O PADRÃO, de propósito — a mesma regra do "Registrar
+  desfecho", que não pré-marca nada: com a consulta já escolhida, a opção mais
+  pesada (criar atividade na agenda de alguém) seria o caminho de menor esforço.
+*/
+export type DestinoDoNovo = 'FILA' | 'RESOLVIDO' | 'CONSULTA';
+
+export const DESTINOS_DO_NOVO: { valor: DestinoDoNovo; rotulo: string }[] = [
+  { valor: 'FILA', rotulo: 'Fica na fila' },
+  { valor: 'RESOLVIDO', rotulo: 'Resolvido aqui' },
+  { valor: 'CONSULTA', rotulo: 'Marcar consulta' },
+];
+
+/** O efeito de cada escolha, dito antes do clique — a frase que a tela mostra embaixo da escolha. */
+export function efeitoDoDestino(d: DestinoDoNovo): string {
+  switch (d) {
+    case 'RESOLVIDO':
+      return 'Fica registrado como resolvido no balcão, e o atendimento já sai concluído.';
+    case 'CONSULTA':
+      return 'Na tela seguinte você escolhe o dia, a hora e quem atende, com a escala do dia à vista.';
+    default:
+      return 'Entra na fila da triagem. Resolver ou marcar consulta fica para depois, pela lista.';
+  }
+}
+
+/**
+ * O botão diz o que ele faz — e nunca repete o nome da opção escolhida acima
+ * dele: "Marcar consulta" na opção e no rodapé seriam dois botões iguais, um que
+ * escolhe e outro que grava.
+ */
+export function rotuloDoRegistrar(d: DestinoDoNovo): string {
+  return d === 'RESOLVIDO' ? 'Registrar e concluir' : d === 'CONSULTA' ? 'Registrar e marcar' : 'Registrar';
 }
 
 // ---------------------------------------------------------------------------
@@ -1599,6 +1708,49 @@ export function filtroDoSeletorDeStatus(valor: ValorDoSeletorDeStatus): { status
   return { status: valor, fila: '' };
 }
 
+/** Quantos em cada atalho — o que `GET /atendimentos/contagem` devolve. */
+export interface ContagemDaTriagem {
+  todos: number;
+  pendentes: number;
+  triagem: number;
+  consulta: number;
+  concluidos: number;
+  cancelados: number;
+}
+
+export interface AtalhoDaTriagem {
+  valor: ValorDoSeletorDeStatus;
+  rotulo: string;
+  conta: keyof ContagemDaTriagem;
+  /** O número pede alguém desta tela: ganha cor quando passa de zero. */
+  pedeAlguem?: boolean;
+}
+
+/*
+  OS ATALHOS NO LUGAR DO SELECT DE STATUS (28/11/2026).
+
+  O select escondia as opções atrás de um toque e não dizia quantos havia em
+  cada uma. Atalhos com o número são o mesmo gesto das abas da Agenda — quem
+  abre a tela de manhã vê "Com a triagem 3" sem entrar em nada, e no celular
+  um toque troca o recorte em vez de abrir uma roda de opções.
+
+  "Pendentes" (triagem + consulta juntos) não ganha atalho: os dois de baixo já
+  cobrem tudo, e um quinto botão para a soma deles seria ruído. Ele só aparece
+  quando chega por link (`?status=PENDENTE`), para o recorte ativo ter nome.
+*/
+export const ATALHOS_DA_TRIAGEM: AtalhoDaTriagem[] = [
+  { valor: '', rotulo: 'Todos', conta: 'todos' },
+  { valor: 'TRIAGEM', rotulo: 'Com a triagem', conta: 'triagem', pedeAlguem: true },
+  { valor: 'CONSULTA', rotulo: 'Aguardando a consulta', conta: 'consulta' },
+  { valor: 'CONCLUIDO', rotulo: 'Concluídos', conta: 'concluidos' },
+  { valor: 'CANCELADO', rotulo: 'Cancelados', conta: 'cancelados' },
+];
+
+export function atalhosDaTriagem(ativo: ValorDoSeletorDeStatus): AtalhoDaTriagem[] {
+  if (ativo !== 'PENDENTE') return ATALHOS_DA_TRIAGEM;
+  return [...ATALHOS_DA_TRIAGEM, { valor: 'PENDENTE', rotulo: 'Pendentes', conta: 'pendentes' }];
+}
+
 /**
  * A LISTA VAZIA DIZ O QUE O VAZIO SIGNIFICA (15/09/2026). Na captura da
  * produção, "Com a triagem" vazio mostrava "Nenhum atendimento encontrado com
@@ -1829,6 +1981,19 @@ export async function listarAtendimentos(filtro: FiltroAtendimentos = {}): Promi
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(filtro)) if (v) params[k] = String(v);
   return (await api.get('/atendimentos', { params })).data;
+}
+
+/**
+ * Quantos em cada atalho, sobre o mesmo recorte dos outros filtros. Sem status,
+ * fila nem página: é o atalho que escolhe a situação. Contra a API de antes a
+ * rota não existe — a tela mostra os atalhos sem número, nunca um erro.
+ */
+export async function contarAtendimentos(
+  filtro: Omit<FiltroAtendimentos, 'status' | 'fila' | 'page' | 'pageSize'> = {},
+): Promise<ContagemDaTriagem> {
+  const params: Record<string, string> = {};
+  for (const [k, v] of Object.entries(filtro)) if (v) params[k] = String(v);
+  return (await api.get('/atendimentos/contagem', { params })).data;
 }
 
 export async function getAtendimento(id: string): Promise<AtendimentoDossie> {

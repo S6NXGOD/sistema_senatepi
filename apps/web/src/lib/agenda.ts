@@ -563,7 +563,13 @@ export const DESTINOS_DO_ARRASTO: Record<StatusCompromisso, StatusCompromisso[]>
   EM_ANDAMENTO: ['PENDENTE', 'CONCLUIDO', 'CANCELADO'],
   /* Reabrir é permitido, e desde 21/09/2026 passa por um diálogo. */
   CONCLUIDO: ['PENDENTE', 'EM_ANDAMENTO'],
-  CANCELADO: ['PENDENTE', 'EM_ANDAMENTO'],
+  /*
+    CANCELADO SÓ VOLTA PARA PENDENTE (28/11/2026) — é o que a rota aceita
+    (`TRANSICOES` da API: CANCELADO → PENDENTE). O quadro deixava soltar em "Em
+    andamento", abria o diálogo de reabrir, e o servidor recusava no fim com um
+    erro 400: a pessoa confirmava uma decisão que nunca ia ser gravada.
+  */
+  CANCELADO: ['PENDENTE'],
 };
 
 export function oArrastoPodeSoltar(
@@ -1048,6 +1054,41 @@ export function cronometroEsquecido(
   if (tipo !== undefined && !temHoraMarcada(tipo)) return false;
   const alem = (agora - new Date(fimPrevistoIso).getTime()) / 3_600_000;
   return alem > HORAS_ATE_CRONOMETRO_ESQUECIDO;
+}
+
+/**
+ * QUANDO O CRONÔMETRO PARA DE CONTAR SEGUNDOS (28/11/2026).
+ *
+ * Ele contava HH:MM:SS sem teto: uma atividade iniciada há 99 dias mostraria
+ * "2383:34:10", tique a tique, no cartão e na gaveta — o defeito que se viu no
+ * print de outro sistema ("99d 8h 34m 10s") e que este repetia, só que em
+ * horas. Segundo que corre num número de quatro dígitos não informa nada: a
+ * pergunta ali é "há quanto tempo", e a resposta é em dias.
+ *
+ * Duas saídas do modo ao vivo:
+ *  · esquecido (hora marcada, muito além do previsto) → "iniciada há 7 h";
+ *  · passou de um dia (tarefa que dura) ...............→ "em andamento há 3 dias".
+ * Fora disso, o HH:MM:SS de sempre, que é o que importa numa consulta de uma hora.
+ */
+export const HORAS_ATE_O_CRONOMETRO_PARAR = 24;
+
+export function leituraDoCronometro(
+  desde: string | null | undefined,
+  agora: number,
+  esquecido: boolean,
+): { texto: string; aoVivo: boolean } {
+  if (!desde) return { texto: '00:00:00', aoVivo: false };
+  const horas = Math.max(0, (agora - new Date(desde).getTime()) / 3_600_000);
+  if (!esquecido && horas < HORAS_ATE_O_CRONOMETRO_PARAR) {
+    return { texto: cronometroHMS(desde, agora), aoVivo: true };
+  }
+  const dias = Math.floor(horas / 24);
+  const quanto = horas < 1
+    ? 'menos de 1 h'
+    : horas < 24
+      ? `${Math.floor(horas)} h`
+      : dias === 1 ? '1 dia' : `${dias} dias`;
+  return { texto: esquecido ? `iniciada há ${quanto}` : `em andamento há ${quanto}`, aoVivo: false };
 }
 
 /** Cronômetro HH:MM:SS desde `iniciadoEm` — conta horas, minutos e segundos. */

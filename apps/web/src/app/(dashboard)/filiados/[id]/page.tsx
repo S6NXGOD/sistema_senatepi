@@ -1,8 +1,9 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { useFiltroPorUrl } from '@/lib/use-abrir-por-url';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
@@ -681,6 +682,20 @@ export default function PerfilFiliadoPage() {
         open={dossieAberto}
         onClose={() => setDossieAberto(false)}
       />
+      {/* `?dossie=1` — o atalho "Dossiê" da gaveta do atendimento abre direto. */}
+      <Suspense fallback={null}>
+        <AbrirDossiePelaUrl id={id} abrir={() => setDossieAberto(true)} />
+      </Suspense>
     </div>
   );
+}
+
+/**
+ * Lê `?dossie=1` e abre o dossiê, limpando a URL — o mesmo padrão de
+ * `?atendimento=` e `?processo=`. Isolado num componente próprio porque
+ * `useSearchParams` pede um `Suspense` em volta, e a página não tem.
+ */
+function AbrirDossiePelaUrl({ id, abrir }: { id: string; abrir: () => void }) {
+  useFiltroPorUrl('dossie', abrir, `/filiados/${id}`);
+  return null;
 }

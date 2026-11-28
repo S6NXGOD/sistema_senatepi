@@ -31,6 +31,21 @@ const PUB = new Date('2026-09-30T00:00:00.000Z');
 const FUTURO = 'AUDIÊNCIA UNA VIRTUAL: 25/11/2026 11:45 https://trt22-jus-br.zoom.us/j/4341731264';
 const PASSADO = 'AUDIÊNCIA UNA VIRTUAL: 02/10/2026 11:45';
 
+/*
+  O RELÓGIO DESTE ARQUIVO PARA EM 20/10/2026 (28/11/2026).
+
+  As pautas "futuras" daqui (25/11 e 28/11) eram futuro quando o arquivo foi
+  escrito. Com o relógio de verdade, em 28/11 viraram passado — e o serviço,
+  corretamente, não agenda audiência que já passou: 7 testes reprovaram, nos
+  dois tenants, num código que ninguém tinha tocado. É a mesma doença do
+  `url-com-nome.spec.ts` (13/09): teste que depende do dia em que roda.
+*/
+beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  jest.setSystemTime(new Date('2026-10-20T15:00:00.000Z'));
+});
+afterEach(() => jest.useRealTimers());
+
 type Linha = {
   id: string;
   texto: string;

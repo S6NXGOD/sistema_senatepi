@@ -1,23 +1,25 @@
 'use client';
 
 import { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   Loader2, Search, Plus, Headset, ChevronLeft, ChevronRight, Inbox, MoreVertical,
   Eye, Gavel, CheckCircle2, XCircle, RotateCcw, Trash2, AlertTriangle, RotateCw, X, Clock, Flame,
-  CalendarClock, Paperclip,
+  CalendarClock, Paperclip, ListFilter,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Sheet } from '@/components/ui/sheet';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Carregando, Esqueleto, EsqueletoLinhas } from '@/components/ui/esqueleto';
 import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
-import { nivelEfetivo, podeExcluir } from '@/lib/permissoes';
+import { nivelEfetivo, podeExcluir, podeVer } from '@/lib/permissoes';
 import { useAbrirPorUrl, useFiltroPorUrl } from '@/lib/use-abrir-por-url';
 import { NovoAtendimentoDrawer } from '@/components/atendimentos/novo-atendimento-drawer';
 import { AtendimentoDrawer } from '@/components/atendimentos/atendimento-drawer';
@@ -25,13 +27,13 @@ import { RegistrarDesfechoModal, AtendimentoParaDesfecho } from '@/components/at
 import { ChipEncaminhamento } from '@/components/atendimentos/estado-do-encaminhamento';
 import { FecharAtendimentoModal, ReabrirAtendimentoDialog } from '@/components/atendimentos/fechar-atendimento-modal';
 import {
-  listarAtendimentos, concluirAtendimento, excluirAtendimento,
+  listarAtendimentos, contarAtendimentos, concluirAtendimento, excluirAtendimento,
   CanalAtendimento, DesfechoAtendimento, StatusAtendimento, AtendimentoLista, FiltroDaUrl, AcaoDeFechar,
-  CANAIS, CANAL_LABEL, DESFECHO_LABEL, DESFECHO_COR, OPCOES_DO_SELETOR_DE_STATUS, formatDataHora,
+  CANAIS, CANAL_LABEL, DESFECHO_LABEL, DESFECHO_COR, atalhosDaTriagem, formatDataHora,
   corDoStatus, faltaConcluir, filtroDaUrl, filtroDoSeletorDeStatus, mensagemDaFalha, rotuloDoAssunto,
   oSeloDeSituacaoAcrescenta, tempoDoAtendimento, estadoDoTempoNaListagem,
-  rotuloDoConcluirNoMenu, rotuloDoStatus, urlTemFiltro, valorDoSeletorDeStatus, vazioDaLista,
-  type FilaDoAtendimento, type ValorDoSeletorDeStatus,
+  rotuloDoConcluirNoMenu, rotuloDoInstante, rotuloDoStatus, urlTemFiltro, valorDoSeletorDeStatus, vazioDaLista,
+  type FilaDoAtendimento,
 } from '@/lib/atendimentos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { diasDeAtraso, formatData, formatHora } from '@/lib/agenda';
@@ -83,6 +85,8 @@ function ListaAtendimentos() {
    */
   const podeEditar = nivelEfetivo(user?.role, user?.permissoes, 'atendimentos') === 'EDITAR';
   const ehAdmin = podeExcluir(user?.role);
+  /** A data da consulta vira link para a agenda só para quem pode abri-la. */
+  const veAgenda = podeVer(user?.role, user?.permissoes, 'agenda');
 
   /*
     O RECORTE VEM DA URL — `?assunto=OUTRO&dataInicio=…&dataFim=…`.
@@ -108,6 +112,8 @@ function ListaAtendimentos() {
    */
   const [atendente, setAtendente] = useState<'' | 'me'>(inicial.atendente);
   const [page, setPage] = useState(1);
+  /** Celular: os filtros secundários moram numa gaveta, como na Agenda. */
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
 
   function aplicarFiltro(f: FiltroDaUrl) {
     setBusca(''); setBuscaDeb('');
@@ -158,6 +164,24 @@ function ListaAtendimentos() {
     }),
   });
 
+  /*
+    OS NÚMEROS DOS ATALHOS (28/11/2026) — o mesmo recorte da lista, menos a
+    situação, que é o que cada atalho escolhe. A chave começa por
+    'atendimentos', então tudo que já invalida a lista invalida o número junto.
+    Contra a API de antes a rota não existe: sem `retry`, os atalhos aparecem
+    sem número em vez de piscar tentando.
+  */
+  const { data: contagem } = useQuery({
+    queryKey: ['atendimentos', 'contagem', buscaDeb, desfecho, canal, assunto, dataInicio, dataFim, atendente],
+    queryFn: () => contarAtendimentos({
+      busca: buscaDeb || undefined, desfecho: desfecho || undefined, atendente: atendente || undefined,
+      canal: canal || undefined, assunto: assunto || undefined,
+      dataInicio: dataInicio || undefined, dataFim: dataFim || undefined,
+    }),
+    retry: false,
+    staleTime: 15_000,
+  });
+
   const invalidar = () => {
     qc.invalidateQueries({ queryKey: ['atendimentos'] });
     qc.invalidateQueries({ queryKey: ['dashboard-resumo'] });
@@ -192,6 +216,9 @@ function ListaAtendimentos() {
   const totalPaginas = data?.totalPaginas ?? 1;
   const filtrando = !!(buscaDeb || status || fila || desfecho || canal || assunto || dataInicio || dataFim || atendente);
   const vazio = vazioDaLista({ status, fila, atendente, filtrando });
+  /** Os filtros que moram atrás do botão no celular — o número dele. */
+  const filtrosNoBotao = [assunto, canal, desfecho, dataInicio || dataFim, atendente].filter(Boolean).length;
+  const situacaoAtiva = valorDoSeletorDeStatus(status, fila);
 
   /**
    * O "Concluir agora?" logo depois do resolvido no ato: a rota nova, sem nota.
@@ -218,12 +245,14 @@ function ListaAtendimentos() {
 
   function paraDesfecho(a: {
     id: string; numero: number; descricao: string; assunto?: string | null; assuntoOutro?: string | null;
-    filiado: { id: string; nomeCompleto: string };
+    filiado: { id: string; nomeCompleto: string; telefonePrincipal?: string | null; telefoneSecundario?: string | null };
   }): AtendimentoParaDesfecho {
     return {
       id: a.id, numero: a.numero, descricao: a.descricao,
       assunto: a.assunto ?? null, assuntoOutro: a.assuntoOutro ?? null,
       filiado: { id: a.filiado.id, nomeCompleto: a.filiado.nomeCompleto },
+      // Por telefone ou vídeo, a tela de encaminhar diz por onde o advogado chega.
+      telefones: { telefonePrincipal: a.filiado.telefonePrincipal, telefoneSecundario: a.filiado.telefoneSecundario },
     };
   }
   function abrirDesfecho(a: AtendimentoLista) {
@@ -346,20 +375,43 @@ function ListaAtendimentos() {
       dizer "alguém daqui precisa agir", e aqui ninguém daqui precisa.
     */
     if (e.tipo === 'CONSULTA') {
-      return (
-        <span
-          className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground"
-          title={`Consulta marcada para ${formatDataHora(e.quando)} — a triagem já encaminhou.`}
-        >
+      const conteudo = (
+        <>
           <CalendarClock className="h-3 w-3 shrink-0" />
-          consulta {formatData(e.quando)}
+          {/* "seg, 30/11 às 15:00", na hora de Teresina — com quem e onde ficam no clique. */}
+          consulta {rotuloDoInstante(e.quando)}
+        </>
+      );
+      const titulo = `Consulta marcada para ${formatDataHora(e.quando)} — a triagem já encaminhou.`;
+      /*
+        A DATA DA CONSULTA ABRE A CONSULTA (28/11/2026). Ela estava ali, neutra,
+        e para saber com quem e onde era preciso abrir o atendimento e procurar
+        o botão "Abrir na agenda". Para quem vê a agenda, a própria data é o
+        caminho; para quem não vê, continua só texto.
+      */
+      return veAgenda && a.encaminhamento?.compromissoId ? (
+        <Link
+          href={`/agenda?compromisso=${a.encaminhamento.compromissoId}`}
+          onClick={(ev) => ev.stopPropagation()}
+          title={`${titulo} Toque para abrir na agenda.`}
+          className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+        >
+          {conteudo}
+        </Link>
+      ) : (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground" title={titulo}>
+          {conteudo}
         </span>
       );
     }
 
     return (
       <span
-        title={`Aguardando a triagem desde ${formatDataHora(a.createdAt)}.`}
+        title={
+          e.desdeA === 'CONSULTA'
+            ? `A consulta de ${formatDataHora(e.desde)} não foi registrada — a contagem é desde ela, e não desde a triagem.`
+            : `Aguardando a triagem desde ${formatDataHora(a.createdAt)}.`
+        }
         className={cn(
           'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums',
           e.dias >= 7
@@ -387,6 +439,48 @@ function ListaAtendimentos() {
 
   const menuItem = 'flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm hover:bg-muted';
 
+  /**
+   * Os filtros secundários — em linha no computador, numa gaveta no celular.
+   * Um JSX só para os dois lugares: duas cópias divergiriam na primeira opção nova.
+   */
+  const controles = (
+    <>
+      <select className={inputCls} value={assunto} onChange={(e) => setAssunto(e.target.value)} aria-label="Assunto">
+        <option value="">Todos os assuntos</option>
+        {ASSUNTOS.map((a) => <option key={a} value={a}>{ASSUNTO_LABEL[a]}</option>)}
+      </select>
+      <select className={inputCls} value={canal} onChange={(e) => setCanal(e.target.value as any)} aria-label="Canal">
+        <option value="">Todos os canais</option>
+        {CANAIS.map((c) => <option key={c} value={c}>{CANAL_LABEL[c]}</option>)}
+      </select>
+      <select className={inputCls} value={desfecho} onChange={(e) => setDesfecho(e.target.value as any)} aria-label="Desfecho">
+        <option value="">Todos os desfechos</option>
+        <option value="RESOLVIDO_ATO">{DESFECHO_LABEL.RESOLVIDO_ATO}</option>
+        <option value="ENCAMINHADO">{DESFECHO_LABEL.ENCAMINHADO}</option>
+      </select>
+      {/*
+        AS DUAS DATAS SÃO UM PAR, e quebram juntas. Soltas, a linha do
+        computador quebrava entre elas: o "até" descia sozinho para baixo.
+        No celular ficam lado a lado.
+      */}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-1">
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-1">
+          De
+          <input type="date" value={dataInicio} onChange={(e) => setDataInicio(e.target.value)} className={inputCls} />
+        </label>
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-1">
+          até
+          <input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} className={inputCls} />
+        </label>
+      </div>
+      {atendente === 'me' && (
+        <Button variant="outline" className="sm:h-10" onClick={() => setAtendente('')} aria-label="Tirar o filtro Só os meus">
+          Só os meus <X className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho */}
@@ -405,59 +499,86 @@ function ListaAtendimentos() {
         )}
       </div>
 
-      {/* Filtros */}
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-start">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input className="pl-9" placeholder={`Buscar por ${V.filiado} ou descrição…`} value={busca} onChange={(e) => setBusca(e.target.value)} aria-label="Buscar" />
-          {isFetching && !isLoading && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" aria-hidden="true" />}
+      {/*
+        ATALHOS POR SITUAÇÃO NO LUGAR DO SELECT DE STATUS (28/11/2026).
+
+        O select escondia as opções atrás de um toque e não dizia quantos havia
+        em cada uma. Agora é o mesmo gesto e o mesmo desenho das abas da Agenda:
+        o número de cada recorte à vista, e um toque troca. "Com a triagem" é o
+        único que ganha cor quando passa de zero — é o que pede alguém desta
+        tela; os outros só informam.
+      */}
+      <div className="space-y-3">
+        <div role="group" aria-label="Situação" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+          {atalhosDaTriagem(situacaoAtiva).map((at) => {
+            const n = contagem?.[at.conta];
+            const ativo = situacaoAtiva === at.valor;
+            return (
+              <button
+                key={at.valor || 'todos'}
+                type="button"
+                aria-pressed={ativo}
+                onClick={() => {
+                  const f = filtroDoSeletorDeStatus(at.valor);
+                  setStatus(f.status);
+                  setFila(f.fila);
+                }}
+                className={cn(
+                  'flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors sm:h-9',
+                  ativo ? 'bg-brand-800 text-white shadow-sm' : 'text-muted-foreground hover:bg-muted',
+                )}
+              >
+                {at.rotulo}
+                {n !== undefined && (
+                  <span
+                    className={cn(
+                      'rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums',
+                      ativo
+                        ? 'bg-white/20 text-white'
+                        : at.pedeAlguem && n > 0
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                          : 'bg-muted text-foreground',
+                    )}
+                  >
+                    {n}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-          {/*
-            UM SELECT SÓ PARA STATUS E FILA (15/09/2026): "Com a triagem" e
-            "Aguardando a consulta" são recortes dos pendentes.
-          */}
-          <select
-            className={inputCls}
-            value={valorDoSeletorDeStatus(status, fila)}
-            onChange={(e) => {
-              const f = filtroDoSeletorDeStatus(e.target.value as ValorDoSeletorDeStatus);
-              setStatus(f.status);
-              setFila(f.fila);
-            }}
-            aria-label="Status"
+
+        <div className="flex gap-2 sm:flex-wrap sm:items-center">
+          <div className="relative min-w-0 flex-1 sm:min-w-[16rem]">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            {/* Curto para caber nos 400 px; a busca também acha pela demanda, e o rótulo de leitura diz isso. */}
+            <Input className="pl-9" placeholder="Nome, CPF, matrícula…" value={busca} onChange={(e) => setBusca(e.target.value)} aria-label="Buscar por nome, CPF, matrícula ou demanda" />
+            {isFetching && !isLoading && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" aria-hidden="true" />}
+          </div>
+
+          {/* Celular: um botão só no lugar de cinco controles empilhados — o padrão da Agenda. */}
+          <button
+            type="button"
+            onClick={() => setFiltrosAbertos(true)}
+            className={cn(
+              'flex h-12 shrink-0 items-center gap-2 rounded-md border px-3 text-sm font-medium sm:hidden',
+              filtrosNoBotao > 0
+                ? 'border-brand-500 bg-brand-50 text-brand-900 dark:bg-brand-900/20 dark:text-brand-300'
+                : 'border-input bg-background text-muted-foreground',
+            )}
           >
-            {OPCOES_DO_SELETOR_DE_STATUS.map((o) => <option key={o.valor} value={o.valor}>{o.rotulo}</option>)}
-          </select>
-          <select className={inputCls} value={assunto} onChange={(e) => setAssunto(e.target.value)} aria-label="Assunto">
-            <option value="">Todos os assuntos</option>
-            {ASSUNTOS.map((a) => <option key={a} value={a}>{ASSUNTO_LABEL[a]}</option>)}
-          </select>
-          <select className={inputCls} value={canal} onChange={(e) => setCanal(e.target.value as any)} aria-label="Canal">
-            <option value="">Todos os canais</option>
-            {CANAIS.map((c) => <option key={c} value={c}>{CANAL_LABEL[c]}</option>)}
-          </select>
-          <select className={inputCls} value={desfecho} onChange={(e) => setDesfecho(e.target.value as any)} aria-label="Desfecho">
-            <option value="">Todos os desfechos</option>
-            <option value="RESOLVIDO_ATO">{DESFECHO_LABEL.RESOLVIDO_ATO}</option>
-            <option value="ENCAMINHADO">{DESFECHO_LABEL.ENCAMINHADO}</option>
-          </select>
-          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-1">De
-            <input type="date" value={dataInicio} onChange={(e) => setDataInicio(e.target.value)} className={inputCls} />
-          </label>
-          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-1">até
-            <input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} className={inputCls} />
-          </label>
-          {atendente === 'me' && (
-            <Button variant="outline" className="col-span-2 sm:col-span-1 sm:h-10" onClick={() => setAtendente('')} aria-label="Tirar o filtro Só os meus">
-              Só os meus <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          )}
-          {filtrando && (
-            <Button variant="ghost" className="col-span-2 sm:col-span-1 sm:h-10" onClick={limparFiltros}>
-              <X className="h-4 w-4" /> Limpar filtros
-            </Button>
-          )}
+            <ListFilter className="h-4 w-4" aria-hidden="true" />
+            Filtros{filtrosNoBotao > 0 ? ` (${filtrosNoBotao})` : ''}
+          </button>
+
+          <div className="hidden sm:contents">
+            {controles}
+            {filtrando && (
+              <Button variant="ghost" className="sm:h-10" onClick={limparFiltros}>
+                <X className="h-4 w-4" /> Limpar filtros
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -708,6 +829,32 @@ function ListaAtendimentos() {
           </div>
         </>
       )}
+
+      {/* Filtros no celular — a mesma gaveta da Agenda */}
+      <Sheet open={filtrosAbertos} onClose={() => setFiltrosAbertos(false)} side="bottom" className="sm:hidden">
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <p className="font-semibold">Filtros</p>
+          <button
+            type="button"
+            onClick={() => setFiltrosAbertos(false)}
+            className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"
+            aria-label="Fechar filtros"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">{controles}</div>
+        <div className="flex gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {filtrosNoBotao > 0 && (
+            <Button variant="outline" className="flex-1" onClick={limparFiltros}>
+              Limpar
+            </Button>
+          )}
+          <Button className="flex-1" onClick={() => setFiltrosAbertos(false)}>
+            Ver {data?.total ?? 0} atendimento{data?.total === 1 ? '' : 's'}
+          </Button>
+        </div>
+      </Sheet>
 
       {/* Modais / gavetas */}
       <NovoAtendimentoDrawer open={novo} onClose={() => setNovo(false)} onCriado={invalidar} />

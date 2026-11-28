@@ -28,10 +28,17 @@ const USUARIOS = [
   { id: 'u-saiu', nome: 'Saulo Saiu', nomeExibicao: null, role: 'ADVOGADO', permissoes: null, ativo: false, avatarUrl: null, avatarKey: null },
 ];
 
-/** Aplica a cláusula `{ atendentePorId }` do `AND`, como o banco aplicaria. */
-function doAtendente(lista: unknown[], where: any): unknown[] {
-  const clausula = (where?.AND ?? []).find((c: any) => c && 'atendentePorId' in c);
-  return clausula ? lista.filter((a: any) => a.atendentePorId === clausula.atendentePorId) : lista;
+/**
+ * Aplica do `AND` o que estes testes precisam ver, como o banco aplicaria: quem
+ * registrou (`atendentePorId`) e a situação (`status`). O resto do filtro é do
+ * banco, e outros testes cuidam.
+ */
+function doRecorte(lista: unknown[], where: any): unknown[] {
+  const clausulas: any[] = where?.AND ?? [];
+  const quem = clausulas.find((c) => c && 'atendentePorId' in c);
+  const situacoes = clausulas.filter((c) => c && 'status' in c).map((c) => c.status);
+  return lista.filter((a: any) =>
+    (!quem || a.atendentePorId === quem.atendentePorId) && situacoes.every((s) => a.status === s));
 }
 
 interface Mundo {
@@ -81,9 +88,9 @@ function montar(mundo: Mundo = {}) {
       findUnique: async () => mundo.atendimento ?? null,
       update: async (args: any) => { gravado.atendimentoUpdate.push(args); return {}; },
       updateMany: async (args: any) => { gravado.atendimentoUpdate.push(args); return { count: 1 }; },
-      // Só o `atendentePorId` do `AND` é aplicado (15/09/2026): o resto do filtro é do banco, e outros testes cuidam.
-      count: async (args: any) => doAtendente(mundo.lista ?? [], args?.where).length,
-      findMany: async (args: any) => doAtendente(mundo.lista ?? [], args?.where),
+      // Só quem registrou e a situação são aplicados (ver `doRecorte`).
+      count: async (args: any) => doRecorte(mundo.lista ?? [], args?.where).length,
+      findMany: async (args: any) => doRecorte(mundo.lista ?? [], args?.where),
     },
     compromisso: {
       findUnique: async () => mundo.compromisso ?? null,
@@ -689,6 +696,46 @@ describe('listar e detalhe — o encaminhamento derivado na leitura', () => {
       const r = await montar({ lista: LISTA }).svc.listar({ fila: 'TRIAGEM' } as never);
       expect(r.items.map((i: any) => i.id)).toEqual(['a-13', 'a-9', 'a-2']);
       expect(r.items[0].fila).toEqual({ fila: 'TRIAGEM', motivo: 'CONSULTA_SEM_REGISTRO' });
+    });
+
+    /*
+      OS ATALHOS DA LISTA (28/11/2026). O select de status virou atalhos com o
+      número ao lado — e o número só vale se for o total da lista que o atalho
+      abre. Por isso a contagem passa pela MESMA `filaDoAtendimento`.
+    */
+    describe('contagem dos atalhos', () => {
+      const CANCELADO = { id: 'a-5', numero: 5, status: 'CANCELADO', desfecho: null, compromissos: [] };
+      const COM_CANCELADO = [...LISTA, CANCELADO];
+
+      it('cada situação pela regra da lista: 2 com a triagem, 1 aguardando a consulta', async () => {
+        const r = await montar({ lista: COM_CANCELADO }).svc.contagem({});
+        expect(r).toEqual({ todos: 5, pendentes: 3, triagem: 2, consulta: 1, concluidos: 1, cancelados: 1 });
+      });
+
+      it('o número do atalho é o total da lista que ele abre', async () => {
+        const m = montar({ lista: COM_CANCELADO });
+        const c = await m.svc.contagem({});
+        expect((await m.svc.listar({ fila: 'TRIAGEM' } as never)).total).toBe(c.triagem);
+        expect((await m.svc.listar({ fila: 'CONSULTA' } as never)).total).toBe(c.consulta);
+      });
+
+      it('status e fila vindos na consulta não mudam o que o atalho conta', async () => {
+        const m = montar({ lista: COM_CANCELADO });
+        expect(await m.svc.contagem({ status: 'CONCLUIDO', fila: 'TRIAGEM' } as never)).toEqual(await m.svc.contagem({}));
+      });
+
+      it('"só os meus" conta só os da pessoa do token', async () => {
+        const DE_QUEM = { 'a-13': 'u-ana', 'a-9': 'u-tri', 'a-7': 'u-tri', 'a-2': 'u-ana', 'a-5': 'u-tri' } as Record<string, string>;
+        const lista = COM_CANCELADO.map((a) => ({ ...a, atendentePorId: DE_QUEM[a.id] }));
+        const r = await montar({ lista }).svc.contagem({ atendente: 'me' } as never, 'u-tri');
+        expect(r).toEqual({ todos: 3, pendentes: 1, triagem: 1, consulta: 0, concluidos: 1, cancelados: 1 });
+      });
+
+      it('dois dias úteis depois, a consulta sem registro passa a contar com a triagem', async () => {
+        jest.setSystemTime(new Date('2026-09-16T13:00:00.000Z'));
+        const r = await montar({ lista: COM_CANCELADO }).svc.contagem({});
+        expect(r).toMatchObject({ triagem: 3, consulta: 0 });
+      });
     });
   });
 

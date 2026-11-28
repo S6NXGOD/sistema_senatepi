@@ -128,7 +128,7 @@ export function KanbanView({
   onAbrir: (c: Compromisso) => void;
   onEditar: (c: Compromisso) => void;
   onVerTriagem: (atendimentoId: string) => void;
-  onAcao: (id: string, status: StatusCompromisso) => void;
+  onAcao: (c: Compromisso, status: StatusCompromisso) => void;
   onConcluir: (c: Compromisso) => void;
   onCancelar: (c: Compromisso) => void;
   onRemarcar: (c: Compromisso) => void;
@@ -187,7 +187,7 @@ export function KanbanView({
       que aconteceu sem perguntar — ver `ReabrirModal`.
     */
     if (estaFechado(card.status) && onReabrir) return onReabrir(card, destino);
-    onAcao(card.id, destino);
+    onAcao(card, destino);
   }
 
   return (

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Timer } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { cronometroEsquecido, cronometroHMS } from '@/lib/agenda';
+import { cronometroEsquecido, leituraDoCronometro } from '@/lib/agenda';
 
 /**
  * O CRONÔMETRO DA ATIVIDADE EM ANDAMENTO — um só, para o card e para a gaveta.
@@ -42,18 +42,21 @@ export function Cronometro({
   tamanho?: 'sm' | 'md';
 }) {
   const [agora, setAgora] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setAgora(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
   const esquecido = cronometroEsquecido(fimPrevisto, agora, tipo);
+  // Ao vivo conta segundos; parado, só precisa trocar o número de dias.
+  const { texto, aoVivo } = leituraDoCronometro(desde, agora, esquecido);
+  useEffect(() => {
+    const t = setInterval(() => setAgora(Date.now()), aoVivo ? 1000 : 60_000);
+    return () => clearInterval(t);
+  }, [aoVivo]);
+
   const md = tamanho === 'md';
 
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-mono font-semibold tabular-nums',
+        'inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-semibold tabular-nums',
+        aoVivo ? 'font-mono' : 'font-sans',
         md ? 'text-sm' : 'text-xs',
         esquecido
           ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400'
@@ -62,11 +65,13 @@ export function Cronometro({
       title={
         esquecido
           ? 'Contando há muito mais tempo que o previsto — provavelmente faltou concluir a atividade.'
-          : 'Em andamento desde que alguém clicou em Iniciar.'
+          : aoVivo
+            ? 'Em andamento desde que alguém clicou em Iniciar.'
+            : 'Em andamento há mais de um dia — o cronômetro passa a contar em dias.'
       }
     >
-      <Timer className={cn(md ? 'h-4 w-4' : 'h-3.5 w-3.5', !esquecido && 'animate-pulse')} />
-      {cronometroHMS(desde, agora)}
+      <Timer className={cn(md ? 'h-4 w-4' : 'h-3.5 w-3.5', aoVivo && !esquecido && 'animate-pulse')} />
+      {texto}
       {esquecido && (
         <span className={cn('font-sans font-normal', !md && 'text-[11px]')}>· faltou concluir?</span>
       )}

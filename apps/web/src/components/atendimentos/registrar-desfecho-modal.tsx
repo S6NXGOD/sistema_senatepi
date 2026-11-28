@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
 import { podeVer } from '@/lib/permissoes';
-import { estaNoHorario } from '@/lib/escalas';
+import { plantaoPelaHora, turnoCobre } from '@/lib/escalas';
 import { listarProcessos, formatNPU } from '@/lib/processos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { celularParaWhatsApp, linkWhatsApp as linkDoWhatsApp } from '@/lib/whatsapp';
@@ -23,8 +23,8 @@ import {
   registrarDesfecho, atualizarAssunto, opcoesDeEncaminhamento, choquesNaAgenda,
   DesfechoAtendimento, TipoEncaminhamento, TIPO_ENC_LABEL, ModalidadeConsulta, MODALIDADES, MODALIDADE_LABEL,
   AtendimentoDossie, ASSUNTO_OUTRO_MAX, agruparEquipe, assuntoMudou, deQuem, confirmacaoDoEncaminhamento,
-  corpoDoAssunto, dataJaPassou, diaBR, diaDoPlantao, erroDoAssuntoNoDesfecho, horaBR, mensagemDaConsulta,
-  modalidadeRemota, nomeDeQuemAtende, rotuloDoDia,
+  contatoDaConsultaRemota, corpoDoAssunto, dataJaPassou, diaBR, diaDoPlantao, erroDoAssuntoNoDesfecho, horaBR,
+  horaDaConsulta, mensagemDaConsulta, modalidadeRemota, nomeDeQuemAtende, rotuloDoDia,
 } from '@/lib/atendimentos';
 import { V } from '@/lib/vocabulario';
 
@@ -44,6 +44,17 @@ export interface AtendimentoParaDesfecho {
    * perguntar de novo como terminou nem o assunto, que já estão gravados.
    */
   novaConsulta?: boolean;
+  /**
+   * "Marcar consulta" escolhido no próprio Novo atendimento (28/11/2026): o
+   * atendimento acabou de nascer. Também abre direto em Encaminhar — como
+   * terminou e o assunto acabaram de ser digitados na tela anterior.
+   */
+  recemRegistrado?: boolean;
+  /**
+   * Os telefones do cadastro — para dizer, ANTES de marcar por telefone ou por
+   * vídeo, por onde o advogado vai chegar ao filiado. Ausentes, a linha some.
+   */
+  telefones?: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null;
 }
 
 const ICONE_MODALIDADE: Record<ModalidadeConsulta, typeof Video> = {
@@ -100,7 +111,8 @@ export function RegistrarDesfechoModal({
 
   useEffect(() => {
     if (open) {
-      setResultado(atendimento?.novaConsulta ? 'ENCAMINHADO' : null); setDesfechoObs(''); setSelecionados([]);
+      setResultado(atendimento?.novaConsulta || atendimento?.recemRegistrado ? 'ENCAMINHADO' : null);
+      setDesfechoObs(''); setSelecionados([]);
       setTipoEnc('CONSULTA_NOVA'); setProcessoId(''); setDataConsulta('');
       setModalidade('SEDE'); setLinkReuniao(''); setRegistrado(null);
       setAssunto(atendimento?.assunto ?? '');
@@ -129,8 +141,16 @@ export function RegistrarDesfechoModal({
     staleTime: 60_000,
   });
   const plantaoQuery = precisaDiaProprio ? doDia : padrao;
-  const plantao = plantaoQuery.data?.plantao ?? [];
   const alvoEhHoje = !!diaAlvo && diaAlvo === diaBR(new Date());
+  /*
+    O PLANTÃO É CONFERIDO CONTRA A HORA DA CONSULTA (28/11/2026), e não contra a
+    de agora. O "no horário" só acendia quando o dia era hoje e o RELÓGIO estava
+    dentro do turno: às 8h, marcando para as 15h, marcava quem atende de manhã e
+    deixava sem marca quem estaria lá às 15h. Quem cobre a hora vem primeiro.
+  */
+  const hora = horaDaConsulta(dataConsulta);
+  const plantao = plantaoPelaHora(plantaoQuery.data?.plantao ?? [], hora);
+  const contato = contatoDaConsultaRemota(modalidade, atendimento?.telefones);
 
   const equipe = useMemo(() => agruparEquipe(padrao.data?.advogados ?? []), [padrao.data]);
 
@@ -231,21 +251,26 @@ export function RegistrarDesfechoModal({
   if (!open || !atendimento) return null;
 
   const fechar = salvar.isPending ? undefined : onClose;
+  /** Encaminhar direto: sem "Como terminou?" nem o assunto, que já estão decididos. */
+  const direto = !!(atendimento.novaConsulta || atendimento.recemRegistrado);
 
   const ChipPlantao = ({ item }: { item: (typeof plantao)[number] }) => {
     const nome = item.advogado.nomeExibicao || item.advogado.nome;
     const sel = idsSelec.has(item.advogado.id);
-    const noHorario = alvoEhHoje && estaNoHorario(item);
+    const noHorario = turnoCobre(item, hora);
     return (
       <button
         type="button"
         aria-pressed={sel}
         onClick={() => (sel ? remAdv(item.advogado.id) : addAdv(item.advogado.id, nome))}
+        title={noHorario ? `De plantão às ${hora}` : `Escalado neste dia, mas fora do horário da consulta (${hora})`}
         className={cn(
           'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm transition-colors',
           sel
             ? 'border-emerald-500 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 dark:bg-emerald-900/20 dark:text-emerald-300'
-            : 'border-input text-foreground hover:bg-muted',
+            : noHorario
+              ? 'border-input text-foreground hover:bg-muted'
+              : 'border-dashed border-input text-muted-foreground hover:bg-muted',
         )}
       >
         {sel && <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
@@ -283,7 +308,13 @@ export function RegistrarDesfechoModal({
         >
           <div className="flex items-center justify-between gap-2 border-b py-3 pl-5 pr-2">
             <h3 id={tituloId} className="text-lg font-bold">
-              {registrado ? 'Consulta marcada' : atendimento.novaConsulta ? 'Marcar nova consulta' : 'Registrar desfecho'}
+              {registrado
+                ? 'Consulta marcada'
+                : atendimento.novaConsulta
+                  ? 'Marcar nova consulta'
+                  : atendimento.recemRegistrado
+                    ? 'Marcar a consulta'
+                    : 'Registrar desfecho'}
             </h3>
             <button
               type="button"
@@ -302,7 +333,9 @@ export function RegistrarDesfechoModal({
               <div className="flex-1 space-y-5 overflow-y-auto p-5">
                 {/* Contexto do atendimento */}
                 <div className="rounded-lg bg-muted/50 p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Atendimento #{atendimento.numero}</p>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Atendimento #{atendimento.numero}{atendimento.recemRegistrado ? ' · registrado agora' : ''}
+                  </p>
                   <p className="font-semibold">{atendimento.filiado.nomeCompleto}</p>
                   <p className="line-clamp-2 text-sm text-muted-foreground">{atendimento.descricao}</p>
                 </div>
@@ -312,9 +345,20 @@ export function RegistrarDesfechoModal({
                     A consulta anterior foi cancelada. A nova nasce ligada a este atendimento, como a primeira.
                   </p>
                 )}
+                {/*
+                  O ATENDIMENTO JÁ EXISTE, e isto é dito: sair daqui não desfaz o
+                  registro — ele fica na fila da triagem, e a consulta se marca
+                  depois pela lista. É o "registrar sem responsável" que o balcão
+                  precisa quando ninguém está de plantão no dia combinado.
+                */}
+                {atendimento.recemRegistrado && (
+                  <p className="text-sm text-muted-foreground">
+                    O atendimento já está registrado. Se não der para marcar agora, ele fica na fila da triagem.
+                  </p>
+                )}
 
                 {/* Resultado */}
-                {!atendimento.novaConsulta && (
+                {!direto && (
                 <fieldset className="space-y-1.5">
                   <legend className="mb-1.5 text-sm font-medium">Como terminou? *</legend>
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -346,7 +390,7 @@ export function RegistrarDesfechoModal({
                 )}
 
                 {/* Sobre o que era — o momento em que mais se sabe o assunto é este. */}
-                {!atendimento.novaConsulta && (
+                {!direto && (
                 <div className="space-y-1.5">
                   <label className="text-sm font-medium" htmlFor={`${tituloId}-assunto`}>
                     Sobre o que era? <span className="font-normal text-muted-foreground">(opcional)</span>
@@ -414,6 +458,27 @@ export function RegistrarDesfechoModal({
                         })}
                       </div>
                     </fieldset>
+
+                    {/*
+                      POR ONDE O ADVOGADO CHEGA AO FILIADO — dito antes de marcar,
+                      enquanto ainda dá para pedir o número (ver
+                      `contatoDaConsultaRemota`).
+                    */}
+                    {contato && (
+                      <p
+                        className={cn(
+                          'flex items-start gap-1.5 rounded-md px-2.5 py-2 text-xs',
+                          contato.falta
+                            ? 'border border-amber-300 bg-amber-50/70 text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200'
+                            : 'bg-muted/60 text-muted-foreground',
+                        )}
+                      >
+                        {contato.falta
+                          ? <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          : <Phone className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                        <span className="min-w-0">{contato.texto}</span>
+                      </p>
+                    )}
 
                     {modalidade === 'VIDEO' && (
                       <div className="space-y-1.5">
@@ -487,9 +552,18 @@ export function RegistrarDesfechoModal({
                           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Conferindo a escala…
                         </p>
                       ) : plantao.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">Ninguém escalado neste dia. Escolha na lista abaixo.</p>
+                        <p className="text-xs text-muted-foreground">
+                          Ninguém escalado neste dia. Escolha na lista abaixo — ou troque o dia.
+                        </p>
                       ) : (
-                        <div className="flex flex-wrap gap-2">{plantao.map((p) => <ChipPlantao key={p.id} item={p} />)}</div>
+                        <>
+                          <div className="flex flex-wrap gap-2">{plantao.map((p) => <ChipPlantao key={p.id} item={p} />)}</div>
+                          {plantao.some((p) => !turnoCobre(p, hora)) && (
+                            <p className="text-[11px] text-muted-foreground">
+                              Os tracejados estão escalados neste dia, mas não às {hora}.
+                            </p>
+                          )}
+                        </>
                       )}
                     </div>
 
@@ -639,12 +713,15 @@ export function RegistrarDesfechoModal({
               </div>
 
               <div className="flex justify-end gap-2 border-t bg-muted/30 p-4">
-                <Button variant="outline" onClick={onClose} disabled={salvar.isPending}>Cancelar</Button>
+                {/* Recém-registrado, sair não desfaz nada: diz para onde o atendimento vai. */}
+                <Button variant="outline" onClick={onClose} disabled={salvar.isPending}>
+                  {atendimento.recemRegistrado ? 'Deixar na fila' : 'Cancelar'}
+                </Button>
                 <Button onClick={submeter} disabled={salvar.isPending || !resultado}>
                   {salvar.isPending
                     ? <Loader2 className="h-4 w-4 animate-spin" />
                     : resultado === 'ENCAMINHADO' ? <ArrowRight className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-                  {atendimento.novaConsulta ? 'Marcar consulta' : resultado === 'ENCAMINHADO' ? 'Encaminhar' : 'Registrar'}
+                  {direto ? 'Marcar consulta' : resultado === 'ENCAMINHADO' ? 'Encaminhar' : 'Registrar'}
                 </Button>
               </div>
             </>

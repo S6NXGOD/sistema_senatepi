@@ -83,7 +83,7 @@ export function CompromissoDrawer({
   onConcluir?: (c: Compromisso) => void;
   onCancelar?: (c: Compromisso) => void;
   onRemarcar?: (c: Compromisso) => void;
-  onAcao?: (id: string, status: StatusCompromisso) => void;
+  onAcao?: (c: Compromisso, status: StatusCompromisso) => void;
 }) {
   const { tipos } = useTiposEvento();
   const { user } = useAuth();
@@ -995,7 +995,7 @@ export function CompromissoDrawer({
       {c && !isLoading && podeEditarAgenda && (onConcluir || onCancelar || onRemarcar || onAcao) && (
         <div className="grid grid-cols-2 gap-2 border-t bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex sm:flex-wrap sm:justify-end">
           {c.status === 'PENDENTE' && onAcao && acaoPrincipalDoCartao(c) === 'INICIAR' && (
-            <Button onClick={() => onAcao(c.id, 'EM_ANDAMENTO')}>
+            <Button onClick={() => onAcao(c, 'EM_ANDAMENTO')}>
               <Play className="h-4 w-4" /> Iniciar
             </Button>
           )}
@@ -1008,12 +1008,12 @@ export function CompromissoDrawer({
             </Button>
           )}
           {c.status === 'PENDENTE' && onAcao && acaoPrincipalDoCartao(c) === 'CONCLUIR' && (
-            <Button variant="outline" onClick={() => onAcao(c.id, 'EM_ANDAMENTO')}>
+            <Button variant="outline" onClick={() => onAcao(c, 'EM_ANDAMENTO')}>
               <Play className="h-4 w-4" /> Iniciar
             </Button>
           )}
           {c.status === 'EM_ANDAMENTO' && onAcao && (
-            <Button variant="outline" onClick={() => onAcao(c.id, 'PENDENTE')}>
+            <Button variant="outline" onClick={() => onAcao(c, 'PENDENTE')}>
               <RotateCcw className="h-4 w-4" /> Voltar a pendente
             </Button>
           )}
@@ -1028,7 +1028,7 @@ export function CompromissoDrawer({
             </Button>
           )}
           {estaFechado(c.status) && onAcao && (
-            <Button variant="outline" className="col-span-2" onClick={() => onAcao(c.id, 'PENDENTE')}>
+            <Button variant="outline" className="col-span-2" onClick={() => onAcao(c, 'PENDENTE')}>
               <RotateCcw className="h-4 w-4" /> Reabrir
             </Button>
           )}

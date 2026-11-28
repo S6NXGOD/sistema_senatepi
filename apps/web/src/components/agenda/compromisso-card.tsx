@@ -101,7 +101,7 @@ export function CompromissoCard({
   onAbrir: (c: Compromisso) => void;
   onEditar: (c: Compromisso) => void;
   onVerTriagem: (atendimentoId: string) => void;
-  onAcao: (id: string, status: StatusCompromisso) => void;
+  onAcao: (c: Compromisso, status: StatusCompromisso) => void;
   onConcluir: (c: Compromisso) => void;
   onCancelar: (c: Compromisso) => void;
   onRemarcar: (c: Compromisso) => void;
@@ -544,7 +544,7 @@ export function CompromissoCard({
         <div className="mt-2.5 flex items-center gap-1.5 border-t pt-2.5">
           {c.status === 'PENDENTE' && principal === 'INICIAR' && (
             <>
-              <AcaoPrimaria onClick={() => onAcao(c.id, 'EM_ANDAMENTO')}>
+              <AcaoPrimaria onClick={() => onAcao(c, 'EM_ANDAMENTO')}>
                 <Play className="h-3.5 w-3.5" /> Iniciar
               </AcaoPrimaria>
               <AcaoBtn onClick={() => onConcluir(c)} titulo="Concluir com desfecho">
@@ -558,7 +558,7 @@ export function CompromissoCard({
             </AcaoPrimaria>
           )}
           {c.status === 'EM_ANDAMENTO' && (
-            <AcaoBtn onClick={() => onAcao(c.id, 'PENDENTE')} titulo="Voltar para pendente">
+            <AcaoBtn onClick={() => onAcao(c, 'PENDENTE')} titulo="Voltar para pendente">
               <RotateCcw className="h-3.5 w-3.5" />
             </AcaoBtn>
           )}
@@ -573,7 +573,7 @@ export function CompromissoCard({
             </>
           )}
           {estaFechado(c.status) && (
-            <AcaoBtn onClick={() => onAcao(c.id, 'PENDENTE')} tom="aviso" titulo="Reabrir a atividade">
+            <AcaoBtn onClick={() => onAcao(c, 'PENDENTE')} tom="aviso" titulo="Reabrir a atividade">
               <RotateCcw className="h-3.5 w-3.5" /> Reabrir
             </AcaoBtn>
           )}
