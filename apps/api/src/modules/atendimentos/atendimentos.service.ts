@@ -19,7 +19,7 @@ import {
 import { assuntoGravavel, descreverAssunto, ROTULO_CANAL } from './assunto.util';
 import {
   ConsultaDoEncaminhamento, ehConsultaDoAtendimento, filaDoAtendimento, LOCAL_DA_MODALIDADE, ModalidadeConsulta,
-  modalidadeRemota, SELECT_CONSULTA_DO_ENCAMINHAMENTO, situacaoDoEncaminhamento,
+  modalidadeDoAtendimentoPelaConsulta, modalidadeRemota, SELECT_CONSULTA_DO_ENCAMINHAMENTO, situacaoDoEncaminhamento,
 } from './encaminhamento.util';
 import {
   CATEGORIA_DA_CONSULTA_AO_CONCLUIR, CATEGORIA_DA_COPIA_QUE_SOBROU, consultasParaCancelar, copiasQueSobraram,
@@ -28,10 +28,13 @@ import {
 } from './fechamento.util';
 import { ORIGEM_DA_CONCLUSAO, comFraseDeCorrida } from './fechamento-pela-consulta';
 import {
-  AtualizarAssuntoDto, AtualizarLinkConsultaDto, CancelarAtendimentoDto, ConcluirAtendimentoDto,
-  CreateAtendimentoDto, ListAtendimentosQueryDto,
+  AtualizarAssuntoDto, AtualizarLinkConsultaDto, AtualizarModalidadeAtendimentoDto, CancelarAtendimentoDto,
+  ConcluirAtendimentoDto, CreateAtendimentoDto, ListAtendimentosQueryDto,
   MudarModalidadeConsultaDto, MudarStatusAtendimentoDto, RegistrarDesfechoDto,
 } from './dto/atendimentos.dto';
+
+/** Como a modalidade aparece no log e nas frases. */
+const ROTULO_MODALIDADE: Record<'PRESENCIAL' | 'REMOTA', string> = { PRESENCIAL: 'Presencial', REMOTA: 'Remota' };
 
 interface Ctx {
   ip?: string;
@@ -113,6 +116,7 @@ export class AtendimentosService {
         filiadoId: filiado.id,
         atendentePorId: ctx.userId!,
         canal: dto.canal,
+        modalidade: dto.modalidade ?? null,
         assunto: classificacao.assunto,
         assuntoOutro: classificacao.assuntoOutro,
         descricao: dto.descricao.trim(),
@@ -122,10 +126,12 @@ export class AtendimentosService {
     });
 
     await this.auditar(AcaoAuditoria.CREATE, atendimento.id, ctx,
-      `Atendimento #${atendimento.numero} (${ROTULO_CANAL[dto.canal]}) registrado para ${filiado.nomeCompleto}`,
+      `Atendimento #${atendimento.numero} (${ROTULO_CANAL[dto.canal]}`
+        + `${dto.modalidade ? `, ${ROTULO_MODALIDADE[dto.modalidade].toLowerCase()}` : ''}) registrado para ${filiado.nomeCompleto}`,
       {
         filiadoId: filiado.id,
         canal: dto.canal,
+        modalidade: dto.modalidade ?? null,
         assunto: classificacao.assunto,
         assuntoOutro: classificacao.assuntoOutro,
       });
@@ -330,6 +336,8 @@ export class AtendimentosService {
           processoId: processo?.id ?? null,
           setor: 'JURIDICO',
           responsavel: nomes.join(', '),
+          // Marcada a consulta, a modalidade do atendimento passa a ser a dela.
+          modalidade: modalidadeDoAtendimentoPelaConsulta(modalidade),
         },
       });
       if (gravado.count !== 1) throw new BadRequestException(FRASE_ATENDIMENTO_MUDOU);
@@ -779,6 +787,46 @@ export class AtendimentosService {
     return this.detalhe(id);
   }
 
+  /**
+   * CLASSIFICAR SE O ATENDIMENTO É PRESENCIAL OU REMOTO — depois do registro
+   * (28/11/2026). Serve aos atendimentos antigos, que nasceram sem o campo, e
+   * à correção de um toque errado no balcão.
+   *
+   * COM CONSULTA DE PÉ, QUEM DECIDE É A CONSULTA. Ela já diz como vai ser
+   * (sede, vídeo, telefone), e trocar só o atendimento abriria duas verdades
+   * sobre a mesma pessoa: a lista diria "Remota" e o advogado esperaria na
+   * sede. A recusa diz onde se muda — "Mudar como vai ser", na consulta.
+   */
+  async atualizarModalidade(id: string, dto: AtualizarModalidadeAtendimentoDto, ctx: Ctx, agora: Date = new Date()) {
+    const at = await this.prisma.atendimento.findUnique({
+      where: { id },
+      select: {
+        id: true, numero: true, modalidade: true,
+        compromissos: { where: { origemDesfechoId: null }, select: SELECT_CONSULTA_DO_ENCAMINHAMENTO },
+      },
+    });
+    if (!at) throw new NotFoundException('Atendimento não encontrado.');
+
+    const consulta = situacaoDoEncaminhamento(at.compromissos.filter(ehConsultaDoAtendimento), agora);
+    if (consulta && consulta.estado !== 'CANCELADA') {
+      throw new BadRequestException(
+        'Este atendimento tem consulta marcada, e é ela que diz como vai ser: mude por "Mudar como vai ser", na consulta.',
+      );
+    }
+
+    if (at.modalidade === dto.modalidade) {
+      marcarNadaMudou();
+      return this.detalhe(id);
+    }
+
+    await this.prisma.atendimento.update({ where: { id }, data: { modalidade: dto.modalidade } });
+    const de = at.modalidade ? ROTULO_MODALIDADE[at.modalidade] : 'não classificada';
+    await this.auditar(AcaoAuditoria.UPDATE, id, ctx,
+      `Atendimento #${at.numero}: modalidade de "${de}" para "${ROTULO_MODALIDADE[dto.modalidade]}"`,
+      { alteracoes: [{ campo: 'modalidade', label: 'Modalidade', de: at.modalidade, para: dto.modalidade }] } as unknown as Prisma.InputJsonValue);
+    return this.detalhe(id);
+  }
+
   // -------------------------------------------------------------------------
   // Encaminhamento: plantão, advogados e o link da consulta
   // -------------------------------------------------------------------------
@@ -902,9 +950,13 @@ export class AtendimentosService {
     // Link colado em consulta sem local é consulta por vídeo. Local escrito por
     // alguém ("Sala 2 da sede") não é trocado: pode ser híbrida.
     const local = novo && !consulta.local ? LOCAL_DA_MODALIDADE.VIDEO : null;
-    await this.prisma.compromisso.update({
-      where: { id: compromissoId },
-      data: { linkReuniao: novo, ...(local ? { local } : {}) },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.compromisso.update({
+        where: { id: compromissoId },
+        data: { linkReuniao: novo, ...(local ? { local } : {}) },
+      });
+      // Virou vídeo: o atendimento passa a remoto junto, como em "Mudar como vai ser".
+      if (local) await tx.atendimento.updateMany({ where: { id }, data: { modalidade: 'REMOTA' } });
     });
 
     const alteracoes = [
@@ -988,9 +1040,16 @@ export class AtendimentosService {
       return this.detalhe(id);
     }
 
-    await this.prisma.compromisso.update({
-      where: { id: compromissoId },
-      data: { local: localNovo, linkReuniao: linkNovo },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.compromisso.update({
+        where: { id: compromissoId },
+        data: { local: localNovo, linkReuniao: linkNovo },
+      });
+      // A consulta mudou de forma: o atendimento acompanha (ver `modalidadeDoAtendimentoPelaConsulta`).
+      await tx.atendimento.updateMany({
+        where: { id },
+        data: { modalidade: modalidadeDoAtendimentoPelaConsulta(modalidade) },
+      });
     });
 
     const alteracoes = [
@@ -1077,6 +1136,7 @@ export class AtendimentosService {
     if (q.atendente === 'me') and.push({ atendentePorId: usuarioId || '__sem_usuario__' });
     if (q.desfecho) and.push({ desfecho: q.desfecho });
     if (q.canal) and.push({ canal: q.canal });
+    if (q.modalidade) and.push({ modalidade: q.modalidade });
     if (q.assunto) and.push({ assunto: q.assunto });
     if (busca) {
       and.push({
@@ -1151,7 +1211,7 @@ export class AtendimentosService {
     const where: Prisma.AtendimentoWhereInput = and.length ? { AND: and } : {};
 
     const select = {
-      id: true, numero: true, canal: true, assunto: true, assuntoOutro: true, desfecho: true, status: true,
+      id: true, numero: true, canal: true, modalidade: true, assunto: true, assuntoOutro: true, desfecho: true, status: true,
       tipoEncaminhamento: true, descricao: true, responsavel: true, createdAt: true,
       /* A URGÊNCIA VAI PARA A LISTA desde 21/09/2026: ela existia no cadastro e
          só aparecia na gaveta — numa fila ordenada por data, o urgente de

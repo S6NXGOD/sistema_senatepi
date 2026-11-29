@@ -281,3 +281,18 @@ export const LOCAL_DA_MODALIDADE: Record<ModalidadeConsulta, string | null> = {
 export function modalidadeRemota(m: ModalidadeConsulta | null | undefined): boolean {
   return m === 'VIDEO' || m === 'TELEFONE';
 }
+
+/**
+ * A MODALIDADE DO ATENDIMENTO QUANDO A CONSULTA É MARCADA (28/11/2026).
+ *
+ * O balcão classifica o atendimento (presencial ou remoto); depois, quem decide
+ * COMO vai ser é a consulta — sede, vídeo ou telefone. A lista mostra uma coisa
+ * só por linha, então a escolha mais recente vale: marcar ou mudar a consulta
+ * atualiza o atendimento por esta regra, e a lista nunca diz "Presencial" de uma
+ * consulta por vídeo. Sede (ou nada escolhido, que é sede) é presencial.
+ */
+export function modalidadeDoAtendimentoPelaConsulta(
+  m: ModalidadeConsulta | null | undefined,
+): 'PRESENCIAL' | 'REMOTA' {
+  return modalidadeRemota(m) ? 'REMOTA' : 'PRESENCIAL';
+}

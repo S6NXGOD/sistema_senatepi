@@ -5,7 +5,8 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
-  AssuntoAtendimento, CanalAtendimento, DesfechoAtendimento, StatusAtendimento, TipoEncaminhamento,
+  AssuntoAtendimento, CanalAtendimento, DesfechoAtendimento, ModalidadeAtendimento, StatusAtendimento,
+  TipoEncaminhamento,
 } from '@prisma/client';
 import { ASSUNTO_OUTRO_MAX, ASSUNTO_OUTRO_MIN, MENSAGEM_ASSUNTO_OUTRO } from '../assunto.util';
 import {
@@ -25,6 +26,15 @@ export class CreateAtendimentoDto {
   @ApiProperty({ enum: CanalAtendimento })
   @IsEnum(CanalAtendimento)
   canal: CanalAtendimento;
+
+  /**
+   * PRESENCIAL OU REMOTA (28/11/2026) — como a pessoa é atendida, que não é o
+   * canal por onde chegou. Opcional na rota só pela janela de troca do deploy:
+   * a tela nova sempre manda.
+   */
+  @ApiPropertyOptional({ enum: ModalidadeAtendimento, description: 'Presencial ou remota.' })
+  @IsOptional() @IsEnum(ModalidadeAtendimento, { message: 'Modalidade inválida: use PRESENCIAL ou REMOTA.' })
+  modalidade?: ModalidadeAtendimento;
 
   /**
    * SOBRE O QUE É A DEMANDA.
@@ -125,6 +135,16 @@ export class RegistrarDesfechoDto {
   @ApiPropertyOptional({ description: 'Link da chamada (Meet, Zoom, Teams…), só para consulta por vídeo.' })
   @IsOptional() @IsString() @MaxLength(2000)
   linkReuniao?: string | null;
+}
+
+/**
+ * Classificar (ou corrigir) se o atendimento é presencial ou remoto — na gaveta.
+ * Com consulta marcada, quem decide é a consulta ("Mudar como vai ser").
+ */
+export class AtualizarModalidadeAtendimentoDto {
+  @ApiProperty({ enum: ModalidadeAtendimento })
+  @IsEnum(ModalidadeAtendimento, { message: 'Modalidade inválida: use PRESENCIAL ou REMOTA.' })
+  modalidade: ModalidadeAtendimento;
 }
 
 /** Reclassificar o assunto depois — no balcão, na gaveta ou no desfecho. */
@@ -236,6 +256,10 @@ export class ListAtendimentosQueryDto {
 
   @ApiPropertyOptional({ enum: AssuntoAtendimento })
   @IsOptional() @IsEnum(AssuntoAtendimento) assunto?: AssuntoAtendimento;
+
+  /** Presencial ou remota (28/11/2026) — o filtro que a lista ganhou junto com a coluna. */
+  @ApiPropertyOptional({ enum: ModalidadeAtendimento })
+  @IsOptional() @IsEnum(ModalidadeAtendimento) modalidade?: ModalidadeAtendimento;
 
   /**
    * DE QUEM É A VEZ (15/09/2026, E3 da rodada 4): "Com a triagem" ou "Aguardando

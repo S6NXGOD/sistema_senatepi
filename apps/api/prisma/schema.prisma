@@ -1867,6 +1867,14 @@ enum DesfechoAtendimento {
   ENCAMINHADO // demanda passada ao Jurídico/outro setor
 }
 
+/// COMO O FILIADO É ATENDIDO — presencial ou a distância (28/11/2026).
+/// Não é o canal: quem escreveu pelo WhatsApp pode ser atendido na sede.
+/// Ver `20261128120000_modalidade_do_atendimento`.
+enum ModalidadeAtendimento {
+  PRESENCIAL
+  REMOTA
+}
+
 /// SOBRE O QUE O FILIADO PROCUROU — a pergunta que o atendimento não sabia
 /// responder. `canal` diz como chegou, `setor` quem atendeu, `desfecho` como
 /// terminou; faltava o assunto, e sem ele a diretoria não sabe se as pessoas
@@ -1919,6 +1927,10 @@ model Atendimento {
   filiadoId          String               @map("filiado_id")
   atendentePorId     String               @map("atendente_por_id") // usuário logado que registrou
   canal              CanalAtendimento
+  /// Presencial ou remota — escolhida no balcão e, depois que a consulta é
+  /// marcada, a da CONSULTA (sede = presencial; vídeo ou telefone = remota).
+  /// Nulo nos registros anteriores ao campo: não se inventa o que ninguém disse.
+  modalidade         ModalidadeAtendimento?
   /// Sobre o que é a demanda. Nulo nos registros anteriores ao campo.
   assunto            AssuntoAtendimento?
   /// "Qual assunto?" quando `assunto = OUTRO` (3–80 caracteres); nulo nos demais.

@@ -3,8 +3,8 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { AtendimentosService } from './atendimentos.service';
 import {
-  AtualizarAssuntoDto, AtualizarLinkConsultaDto, CancelarAtendimentoDto, ConcluirAtendimentoDto,
-  CreateAtendimentoDto, EncaminhamentoOpcoesQueryDto, ListAtendimentosQueryDto,
+  AtualizarAssuntoDto, AtualizarLinkConsultaDto, AtualizarModalidadeAtendimentoDto, CancelarAtendimentoDto,
+  ConcluirAtendimentoDto, CreateAtendimentoDto, EncaminhamentoOpcoesQueryDto, ListAtendimentosQueryDto,
   MudarModalidadeConsultaDto, MudarStatusAtendimentoDto, RegistrarDesfechoDto,
 } from './dto/atendimentos.dto';
 import { CurrentUser, type AuthUser } from '../../common/decorators/current-user.decorator';
@@ -55,6 +55,17 @@ export class AtendimentosController {
   @Get(':id')
   detalhe(@Param('id') id: string) {
     return this.service.detalhe(id);
+  }
+
+  /** Classificar (ou corrigir) se é presencial ou remoto. Com consulta de pé, quem decide é ela. */
+  @Patch(':id/modalidade')
+  atualizarModalidade(
+    @Param('id') id: string,
+    @Body() dto: AtualizarModalidadeAtendimentoDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.service.atualizarModalidade(id, dto, this.ctx(req, userId));
   }
 
   /** Classificar (ou reclassificar) o assunto depois da criação. */

@@ -37,8 +37,11 @@ function doRecorte(lista: unknown[], where: any): unknown[] {
   const clausulas: any[] = where?.AND ?? [];
   const quem = clausulas.find((c) => c && 'atendentePorId' in c);
   const situacoes = clausulas.filter((c) => c && 'status' in c).map((c) => c.status);
+  const modalidade = clausulas.find((c) => c && 'modalidade' in c);
   return lista.filter((a: any) =>
-    (!quem || a.atendentePorId === quem.atendentePorId) && situacoes.every((s) => a.status === s));
+    (!quem || a.atendentePorId === quem.atendentePorId)
+    && situacoes.every((s) => a.status === s)
+    && (!modalidade || a.modalidade === modalidade.modalidade));
 }
 
 interface Mundo {
@@ -756,5 +759,128 @@ describe('listar e detalhe — o encaminhamento derivado na leitura', () => {
     // A lista antiga continua inteira, para o web que ainda lê `compromissos`.
     expect(at.compromissos).toHaveLength(2);
     expect(at.encaminhamento).toMatchObject({ estado: 'ATENDIDA', compromissoId: 'c-1' });
+  });
+});
+
+/*
+  PRESENCIAL OU REMOTA (28/11/2026). O dono: "o negócio é classificar se o
+  atendimento é remoto ou presencial; faltou isso na hora de cadastrar a triagem
+  e na listagem". O balcão classifica; depois que a consulta é marcada, quem
+  decide é ela — e o atendimento acompanha, para a lista nunca dizer uma coisa
+  e o advogado esperar outra.
+*/
+describe('a modalidade do atendimento', () => {
+  const NOVO = { filiadoId: 'f-1', canal: 'WHATSAPP', descricao: 'Quer saber do retroativo do nível.' };
+
+  it('o registro grava a modalidade do balcão; sem ela, nulo — nada é deduzido do canal', async () => {
+    const m = montar();
+    await m.svc.criar({ ...NOVO, modalidade: 'PRESENCIAL' } as never, { userId: 'u-balcao' });
+    expect(m.gravado.atendimentoCreate[0].data.modalidade).toBe('PRESENCIAL');
+
+    const semEla = montar();
+    await semEla.svc.criar(NOVO as never, { userId: 'u-balcao' });
+    expect(semEla.gravado.atendimentoCreate[0].data.modalidade).toBeNull();
+  });
+
+  describe('marcar a consulta decide a modalidade', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      jest.setSystemTime(SEXTA_17H);
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      ['SEDE', 'PRESENCIAL'],
+      [undefined, 'PRESENCIAL'],
+      ['VIDEO', 'REMOTA'],
+      ['TELEFONE', 'REMOTA'],
+    ])('consulta %s → atendimento %s', async (modalidade, esperado) => {
+      const m = montar({ atendimento: PENDENTE });
+      jest.spyOn(m.svc, 'detalhe').mockResolvedValue({} as never);
+      const remota = modalidade === 'VIDEO' || modalidade === 'TELEFONE';
+      await m.svc.registrarDesfecho('a-1', {
+        ...ENCAMINHAR, advogadoIds: ['u-ana'],
+        ...(modalidade ? { modalidade } : {}),
+        ...(remota ? { dataConsulta: '2026-09-22T13:30:00.000Z' } : {}),
+      } as never, { userId: 'u-balcao' });
+      expect(m.gravado.atendimentoUpdate[0].data.modalidade).toBe(esperado);
+    });
+  });
+
+  describe('mudar a consulta leva o atendimento junto', () => {
+    const CONSULTA = {
+      id: 'c-1', titulo: 'Consulta Jurídica — Maria', status: 'PENDENTE', atendimentoId: 'a-1',
+      origemDesfechoId: null, linkReuniao: null, local: null,
+    };
+    function comConsulta() {
+      const m = montar({ atendimento: { id: 'a-1', numero: 12 }, compromisso: CONSULTA });
+      jest.spyOn(m.svc, 'detalhe').mockResolvedValue({} as never);
+      return m;
+    }
+
+    it('"Mudar como vai ser" para telefone: a consulta e o atendimento viram remotos', async () => {
+      const m = comConsulta();
+      await m.svc.mudarModalidadeDaConsulta('a-1', 'c-1', { modalidade: 'TELEFONE' }, { userId: 'u' });
+      expect(m.gravado.compromissoUpdate[0].data).toMatchObject({ local: 'Por telefone' });
+      expect(m.gravado.atendimentoUpdate).toEqual([{ where: { id: 'a-1' }, data: { modalidade: 'REMOTA' } }]);
+    });
+
+    it('colar o link numa consulta da sede faz dela vídeo — e o atendimento, remoto', async () => {
+      const m = comConsulta();
+      await m.svc.atualizarLinkDaConsulta('a-1', 'c-1', { linkReuniao: 'zoom.us/j/123456' }, { userId: 'u' });
+      expect(m.gravado.atendimentoUpdate).toEqual([{ where: { id: 'a-1' }, data: { modalidade: 'REMOTA' } }]);
+    });
+  });
+
+  describe('classificar depois, na gaveta', () => {
+    const SEM_CONSULTA = { id: 'a-1', numero: 12, modalidade: null, compromissos: [] };
+    function com(atendimento: Record<string, unknown>) {
+      const m = montar({ atendimento });
+      jest.spyOn(m.svc, 'detalhe').mockResolvedValue({} as never);
+      return m;
+    }
+
+    it('sem consulta, grava e diz no log de onde veio', async () => {
+      const m = com(SEM_CONSULTA);
+      await m.svc.atualizarModalidade('a-1', { modalidade: 'REMOTA' } as never, { userId: 'u' });
+      expect(m.gravado.atendimentoUpdate).toEqual([{ where: { id: 'a-1' }, data: { modalidade: 'REMOTA' } }]);
+      const registro = (m.audit.registrar.mock.calls[0] as any[])[0];
+      expect(registro.descricao).toContain('de "não classificada" para "Remota"');
+    });
+
+    it('a mesma escolha de novo não grava nada', async () => {
+      const m = com({ ...SEM_CONSULTA, modalidade: 'REMOTA' });
+      await m.svc.atualizarModalidade('a-1', { modalidade: 'REMOTA' } as never, { userId: 'u' });
+      expect(m.gravado.atendimentoUpdate).toEqual([]);
+      expect(m.audit.registrar).not.toHaveBeenCalled();
+    });
+
+    /** Duas verdades sobre a mesma pessoa: a lista diria "Remota" e o advogado esperaria na sede. */
+    it('com consulta de pé, quem decide é a consulta — e a recusa diz onde mudar', async () => {
+      const marcada = {
+        id: 'c-1', tipo: 'CONSULTA_JURIDICA', status: 'PENDENTE', inicio: new Date('2099-01-05T12:00:00Z'),
+        local: null, linkReuniao: null, origemDesfechoId: null, createdAt: new Date('2026-09-10T10:00:00Z'), responsavel: null,
+      };
+      const m = com({ ...SEM_CONSULTA, compromissos: [marcada] });
+      await expect(m.svc.atualizarModalidade('a-1', { modalidade: 'REMOTA' } as never, { userId: 'u' }))
+        .rejects.toThrow('Mudar como vai ser');
+      expect(m.gravado.atendimentoUpdate).toEqual([]);
+
+      const cancelada = com({ ...SEM_CONSULTA, compromissos: [{ ...marcada, status: 'CANCELADO' }] });
+      await cancelada.svc.atualizarModalidade('a-1', { modalidade: 'REMOTA' } as never, { userId: 'u' });
+      expect(cancelada.gravado.atendimentoUpdate).toHaveLength(1);
+    });
+  });
+
+  it('a lista e os atalhos filtram pela modalidade, com o mesmo recorte', async () => {
+    const lista = [
+      { id: 'a-1', numero: 1, status: 'PENDENTE', desfecho: null, modalidade: 'REMOTA', compromissos: [] },
+      { id: 'a-2', numero: 2, status: 'PENDENTE', desfecho: null, modalidade: 'PRESENCIAL', compromissos: [] },
+      { id: 'a-3', numero: 3, status: 'CONCLUIDO', desfecho: null, modalidade: 'REMOTA', compromissos: [] },
+    ];
+    const m = montar({ lista });
+    const r = await m.svc.listar({ modalidade: 'REMOTA' } as never);
+    expect(r.items.map((i: any) => i.id)).toEqual(['a-1', 'a-3']);
+    expect(await m.svc.contagem({ modalidade: 'REMOTA' } as never)).toMatchObject({ todos: 2, triagem: 1, concluidos: 1 });
   });
 });
