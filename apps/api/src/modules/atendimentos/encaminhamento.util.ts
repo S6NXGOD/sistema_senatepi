@@ -296,3 +296,25 @@ export function modalidadeDoAtendimentoPelaConsulta(
 ): 'PRESENCIAL' | 'REMOTA' {
   return modalidadeRemota(m) ? 'REMOTA' : 'PRESENCIAL';
 }
+
+/** "Audiência virtual", "sala online", "videoconferência": o local que já diz que é a distância. */
+const LOCAL_DE_EVENTO_REMOTO = /\b(virtual|online|on-line|videoconfer\w*|telepresencial|remot[ao])\b/i;
+
+/**
+ * A MESMA PERGUNTA, LIDA DO QUE A ATIVIDADE GUARDA (28/11/2026).
+ *
+ * A agenda não edita "a modalidade": o "Como vai ser?" do formulário grava o
+ * `local` e o link. Esta é a leitura de volta — a mesma do selo da agenda
+ * (`comoVaiSerAtividade`, no web; as duas specs usam a mesma tabela de casos):
+ * "Por telefone", "Por chamada de vídeo", um link de chamada ou um local que diz
+ * "virtual" é remota; vazio, "Sede", "Sala 2" é presencial.
+ */
+export function modalidadeDoAtendimentoPeloLocal(
+  local: string | null | undefined,
+  linkReuniao: string | null | undefined,
+): 'PRESENCIAL' | 'REMOTA' {
+  const l = (local ?? '').trim();
+  if (l === LOCAL_DA_MODALIDADE.TELEFONE || l === LOCAL_DA_MODALIDADE.VIDEO) return 'REMOTA';
+  if ((linkReuniao ?? '').trim()) return 'REMOTA';
+  return LOCAL_DE_EVENTO_REMOTO.test(l) ? 'REMOTA' : 'PRESENCIAL';
+}

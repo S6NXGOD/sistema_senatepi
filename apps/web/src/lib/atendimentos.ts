@@ -73,6 +73,19 @@ export type FilaNaResposta = SituacaoNaFila | FilaDoAtendimento | null;
 /** Como vai ser a consulta. Mora no `local` da atividade (D11): não é canal. */
 export type ModalidadeConsulta = 'SEDE' | 'VIDEO' | 'TELEFONE';
 
+/**
+ * PRESENCIAL OU REMOTA — como o filiado é atendido (28/11/2026). Não é o canal:
+ * quem escreveu pelo WhatsApp pode vir à sede. Depois que a consulta é marcada,
+ * o servidor guarda aqui a dela (sede = presencial; vídeo ou telefone = remota).
+ */
+export type ModalidadeAtendimento = 'PRESENCIAL' | 'REMOTA';
+export const MODALIDADES_ATENDIMENTO: ModalidadeAtendimento[] = ['PRESENCIAL', 'REMOTA'];
+/** "Remoto", no masculino: quem lê a lista lê "atendimento remoto". */
+export const MODALIDADE_ATENDIMENTO_LABEL: Record<ModalidadeAtendimento, string> = {
+  PRESENCIAL: 'Presencial',
+  REMOTA: 'Remoto',
+};
+
 export interface FiliadoLista {
   id: string;
   nomeCompleto: string;
@@ -99,6 +112,8 @@ export interface AtendimentoLista {
   id: string;
   numero: number;
   canal: CanalAtendimento;
+  /** Presencial ou remota. Nulo nos anteriores a 28/11/2026; ausente na API de antes. */
+  modalidade?: ModalidadeAtendimento | null;
   /** Sobre o que era a demanda — nulo nos registros anteriores ao campo. */
   assunto?: string | null;
   /** "Qual assunto?" — só existe quando o assunto é Outro. */
@@ -227,6 +242,8 @@ export interface AtendimentoDossie {
     id: string;
     numero: number;
     canal: CanalAtendimento;
+    /** Presencial ou remota (28/11/2026). Nulo: ainda não classificado. */
+    modalidade?: ModalidadeAtendimento | null;
     /** Sobre o que era — nulo nos registros anteriores ao campo. */
     assunto: string | null;
     assuntoOutro?: string | null;
@@ -280,8 +297,15 @@ export interface AtendimentoDossie {
 // Rótulos e cores
 // ---------------------------------------------------------------------------
 
+/*
+  "BALCÃO", E NÃO "PRESENCIAL" (28/11/2026). O canal diz por onde a demanda
+  CHEGOU; desde a modalidade, "Presencial" é como a pessoa vai SER atendida. Com
+  a mesma palavra nos dois, a linha da lista dizia "Presencial · Presencial" — e
+  "Presencial · Remoto" para quem veio à sede e foi atendido por telefone, que
+  parece contradição e não é. O valor gravado continua PRESENCIAL.
+*/
 export const CANAL_LABEL: Record<CanalAtendimento, string> = {
-  PRESENCIAL: 'Presencial',
+  PRESENCIAL: 'Balcão',
   WHATSAPP: 'WhatsApp',
   TELEFONE: 'Telefone',
   EMAIL: 'E-mail',
@@ -1042,6 +1066,54 @@ export function contatoDaConsultaRemota(
     : { falta: true, texto: `O cadastro não tem celular: o link vai ter de chegar ao ${V.filiado} por outro meio. Se ele estiver aí, peça o número.` };
 }
 
+/**
+ * A MODALIDADE QUE O BALCÃO SUGERE, pelo canal (28/11/2026). Chegou ao balcão,
+ * é presencial; chegou por WhatsApp, telefone, e-mail ou site, o mais comum é
+ * seguir a distância. É sugestão à vista, num controle de dois botões ao lado do
+ * canal — e a tela para de seguir o canal assim que alguém toca na modalidade.
+ */
+export function modalidadePeloCanal(canal: CanalAtendimento): ModalidadeAtendimento {
+  return canal === 'PRESENCIAL' ? 'PRESENCIAL' : 'REMOTA';
+}
+
+/**
+ * A consulta nasce com a forma do atendimento: presencial vai para a sede, e
+ * remota abre em "Por telefone" — o remoto que não depende de link nenhum.
+ * Vídeo continua a um toque.
+ */
+export function consultaPelaModalidade(m: ModalidadeAtendimento | null | undefined): ModalidadeConsulta {
+  return m === 'REMOTA' ? 'TELEFONE' : 'SEDE';
+}
+
+/**
+ * COM CONSULTA DE PÉ, QUEM DIZ COMO VAI SER É A CONSULTA (28/11/2026).
+ *
+ * A mesma regra da API (`atualizarModalidade` recusa): consulta marcada, de
+ * hoje, em andamento, que ficou para trás ou atendida trava a classificação do
+ * atendimento — a troca mora em "Mudar como vai ser", no cartão da consulta, que
+ * acerta os dois de uma vez. Só a cancelada (ou nenhuma) solta.
+ */
+export function modalidadeTravadaPelaConsulta(enc: { estado: EstadoEncaminhamento } | null | undefined): boolean {
+  return !!enc && enc.estado !== 'CANCELADA';
+}
+
+/**
+ * ATENDIMENTO REMOTO: POR ONDE A TRIAGEM VAI FALAR COM A PESSOA — dito no
+ * cadastro, com o número do cadastro, ou a falta dele enquanto ainda dá para
+ * pedir. A versão nossa do "Usar o WhatsApp cadastrado" do outro sistema: o
+ * número continua sendo um só, o da ficha.
+ */
+export function contatoDoAtendimentoRemoto(
+  filiado: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null | undefined,
+): { falta: boolean; texto: string } | null {
+  if (!filiado) return null;
+  const celular = celularParaWhatsApp(filiado.telefonePrincipal, filiado.telefoneSecundario);
+  if (celular) return { falta: false, texto: `O contato vai pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` };
+  const fone = telefoneParaLer(filiado.telefonePrincipal) ?? telefoneParaLer(filiado.telefoneSecundario);
+  if (fone) return { falta: false, texto: `O contato vai pelo telefone ${fone}, do cadastro — ele não é celular, então sem WhatsApp.` };
+  return { falta: true, texto: `O cadastro não tem telefone. Peça um número agora e atualize a ficha — sem ele, não há como atender a distância.` };
+}
+
 /*
   O QUE ACONTECE DEPOIS DE REGISTRAR — escolhido no próprio "Novo atendimento"
   (28/11/2026).
@@ -1671,6 +1743,8 @@ export interface FiltroDaUrl {
   fila: '' | FilaDoAtendimento;
   desfecho: '' | DesfechoAtendimento;
   canal: '' | CanalAtendimento;
+  /** Presencial ou remoto (28/11/2026) — `?modalidade=REMOTA` abre a lista já recortada. */
+  modalidade: '' | ModalidadeAtendimento;
   assunto: string;
   dataInicio: string;
   dataFim: string;
@@ -1681,7 +1755,7 @@ export interface FiltroDaUrl {
   atendente: '' | 'me';
 }
 
-export const PARAMETROS_DO_FILTRO = ['status', 'fila', 'desfecho', 'canal', 'assunto', 'dataInicio', 'dataFim', 'atendente'] as const;
+export const PARAMETROS_DO_FILTRO = ['status', 'fila', 'desfecho', 'canal', 'modalidade', 'assunto', 'dataInicio', 'dataFim', 'atendente'] as const;
 
 /**
  * O SELETOR ÚNICO DE STATUS (15/09/2026): "Com a triagem" e "Aguardando a
@@ -1791,6 +1865,7 @@ export function filtroDaUrl(params: { get(chave: string): string | null }): Filt
   const filaLida = valor('fila');
   const desfecho = valor('desfecho');
   const canal = valor('canal');
+  const modalidade = valor('modalidade');
   const assunto = valor('assunto');
   const status: '' | StatusAtendimento = (['PENDENTE', 'CONCLUIDO', 'CANCELADO'] as const).includes(statusLido as StatusAtendimento)
     ? (statusLido as StatusAtendimento)
@@ -1805,6 +1880,7 @@ export function filtroDaUrl(params: { get(chave: string): string | null }): Filt
     fila,
     desfecho: desfecho === 'RESOLVIDO_ATO' || desfecho === 'ENCAMINHADO' ? desfecho : '',
     canal: (CANAIS as string[]).includes(canal) ? (canal as CanalAtendimento) : '',
+    modalidade: (MODALIDADES_ATENDIMENTO as string[]).includes(modalidade) ? (modalidade as ModalidadeAtendimento) : '',
     assunto: ASSUNTOS.includes(assunto) ? assunto : '',
     dataInicio: dia('dataInicio'),
     dataFim: dia('dataFim'),
@@ -1824,6 +1900,8 @@ export function urlTemFiltro(params: { get(chave: string): string | null }): boo
 export interface CriarAtendimentoInput {
   filiadoId: string;
   canal: CanalAtendimento;
+  /** Presencial ou remota. A API de antes de 28/11/2026 recusaria — por isso o deploy foi em duas fases. */
+  modalidade?: ModalidadeAtendimento;
   /** Sobre o que é — opcional; o relatório conta os não informados à parte. */
   assunto?: string;
   /** Obrigatório (3–80) quando `assunto = OUTRO`; não vai nos demais. */
@@ -1862,6 +1940,11 @@ export interface AtualizarAssuntoInput {
 /** Classificar ou reclassificar depois — na gaveta ou no desfecho. */
 export async function atualizarAssunto(id: string, dto: AtualizarAssuntoInput) {
   return (await api.patch(`/atendimentos/${id}/assunto`, dto)).data;
+}
+
+/** Presencial ou remota, depois do registro. Com consulta de pé, a API recusa e diz onde mudar. */
+export async function atualizarModalidadeDoAtendimento(id: string, modalidade: ModalidadeAtendimento): Promise<AtendimentoDossie> {
+  return (await api.patch(`/atendimentos/${id}/modalidade`, { modalidade })).data;
 }
 
 export interface PessoaDaEquipe {
@@ -1972,6 +2055,8 @@ export interface FiltroAtendimentos {
   atendente?: 'me';
   canal?: CanalAtendimento;
   assunto?: string;
+  /** Presencial ou remota (28/11/2026). Só vai quando escolhido. */
+  modalidade?: ModalidadeAtendimento;
   dataInicio?: string;
   dataFim?: string;
   page?: number;

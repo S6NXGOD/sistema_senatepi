@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useId, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   X, Loader2, ArrowRight, CheckCircle2, CalendarClock, Clock, Users, Video, Phone, Building2,
-  AlertTriangle, RotateCw, Link2,
+  AlertTriangle, RotateCw, Link2, CalendarDays,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/lib/auth';
@@ -25,6 +26,7 @@ import {
   AtendimentoDossie, ASSUNTO_OUTRO_MAX, agruparEquipe, assuntoMudou, deQuem, confirmacaoDoEncaminhamento,
   contatoDaConsultaRemota, corpoDoAssunto, dataJaPassou, diaBR, diaDoPlantao, erroDoAssuntoNoDesfecho, horaBR,
   horaDaConsulta, mensagemDaConsulta, modalidadeRemota, nomeDeQuemAtende, rotuloDoDia,
+  consultaPelaModalidade, type ModalidadeAtendimento,
 } from '@/lib/atendimentos';
 import { V } from '@/lib/vocabulario';
 
@@ -55,6 +57,12 @@ export interface AtendimentoParaDesfecho {
    * vídeo, por onde o advogado vai chegar ao filiado. Ausentes, a linha some.
    */
   telefones?: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null;
+  /**
+   * Presencial ou remoto, como a triagem classificou (28/11/2026). A consulta
+   * ABRE com essa forma — presencial na sede, remoto por telefone — e continua
+   * a um toque de mudar. Ausente (registro antigo): sede, como sempre foi.
+   */
+  modalidade?: ModalidadeAtendimento | null;
 }
 
 const ICONE_MODALIDADE: Record<ModalidadeConsulta, typeof Video> = {
@@ -114,7 +122,7 @@ export function RegistrarDesfechoModal({
       setResultado(atendimento?.novaConsulta || atendimento?.recemRegistrado ? 'ENCAMINHADO' : null);
       setDesfechoObs(''); setSelecionados([]);
       setTipoEnc('CONSULTA_NOVA'); setProcessoId(''); setDataConsulta('');
-      setModalidade('SEDE'); setLinkReuniao(''); setRegistrado(null);
+      setModalidade(consultaPelaModalidade(atendimento?.modalidade)); setLinkReuniao(''); setRegistrado(null);
       setAssunto(atendimento?.assunto ?? '');
       setAssuntoOutro(atendimento?.assuntoOutro ?? '');
     }
@@ -327,7 +335,7 @@ export function RegistrarDesfechoModal({
           </div>
 
           {registrado ? (
-            <Confirmacao dossie={registrado} onFechar={onClose} />
+            <Confirmacao dossie={registrado} onFechar={onClose} podeVerAgenda={podeVerAgenda} />
           ) : (
             <>
               <div className="flex-1 space-y-5 overflow-y-auto p-5">
@@ -445,7 +453,8 @@ export function RegistrarDesfechoModal({
                               aria-pressed={modalidade === m}
                               onClick={() => setModalidade(m)}
                               className={cn(
-                                'flex h-12 items-center justify-center gap-1.5 rounded-lg border px-2 text-sm transition-colors',
+                                // Celular: ícone sobre o texto ("Por telefone" quebrava a 400 px), como na agenda.
+                                'flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 py-1.5 text-[13px] leading-tight transition-colors sm:flex-row sm:gap-1.5 sm:text-sm',
                                 modalidade === m
                                   ? 'border-brand-700 bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-700 dark:border-brand-400 dark:bg-brand-900/20 dark:text-brand-200 dark:ring-brand-400'
                                   : 'border-input hover:bg-muted',
@@ -753,9 +762,17 @@ function ErroComNovaTentativa({ texto, onTentar }: { texto: string; onTentar: ()
  * O WhatsApp fica desabilitado, com o motivo, quando o cadastro não tem celular
  * nem no telefone principal nem no secundário.
  */
-function Confirmacao({ dossie, onFechar }: { dossie: AtendimentoDossie; onFechar: () => void }) {
+function Confirmacao({
+  dossie, onFechar, podeVerAgenda,
+}: {
+  dossie: AtendimentoDossie;
+  onFechar: () => void;
+  podeVerAgenda: boolean;
+}) {
   const at = dossie.atendimento;
   const ultimaConsulta = (at.consultas ?? at.compromissos ?? []).filter((c) => !c.origemDesfechoId).slice(-1)[0];
+  /** A atividade que acabou de nascer — para abri-la na agenda sem procurar. */
+  const compromissoId = at.encaminhamento?.compromissoId ?? ultimaConsulta?.id ?? null;
   const consulta = at.encaminhamento
     ? {
         responsavel: at.encaminhamento.responsavel,
@@ -829,6 +846,16 @@ function Confirmacao({ dossie, onFechar }: { dossie: AtendimentoDossie; onFechar
         </div>
       </div>
       <div className="flex justify-end gap-2 border-t bg-muted/30 p-4">
+        {/*
+          VER NA AGENDA (28/11/2026): a consulta que acabou de nascer, aberta no
+          mesmo dia e com a gaveta dela — o `?compromisso=` da faixa e do painel.
+          Some para quem não vê a agenda, em vez de levar a um "sem permissão".
+        */}
+        {podeVerAgenda && compromissoId && (
+          <Link href={`/agenda?compromisso=${compromissoId}`} className={cn(buttonVariants({ variant: 'outline' }))}>
+            <CalendarDays className="h-4 w-4" aria-hidden="true" /> Ver na agenda
+          </Link>
+        )}
         <Button onClick={onFechar}>Fechar</Button>
       </div>
     </>

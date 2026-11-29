@@ -17,8 +17,9 @@ import {
   quandoTerminou, diferencaDoDiaMarcado, resumoDeAnexos,
   duracaoEntre, estadoDoPrazo, horaBRDe, diaBRDe, rotuloCurtoDoDia,
   DESFECHO_LABEL, corDesfecho,
-  rotuloDesfecho, CATEGORIA_CANCELAMENTO_LABEL,
+  rotuloDesfecho, CATEGORIA_CANCELAMENTO_LABEL, comoVaiSerAtividade, localEhSoAForma,
 } from '@/lib/agenda';
+import { SeloModalidade } from '@/components/ui/selo-modalidade';
 import { Cronometro } from '@/components/agenda/cronometro';
 import { useTiposEvento } from '@/lib/use-tipos-evento';
 import { V } from '@/lib/vocabulario';
@@ -135,6 +136,7 @@ export function CompromissoCard({
   const atrasado = estaAtrasado(c);
   /** D7: Concluir é o botão cheio de tarefa; Iniciar, de quem tem hora marcada. */
   const principal = acaoPrincipalDoCartao(c);
+  const como = comoVaiSerAtividade(c);
   // A API devolve a equipe com o responsável primeiro; aqui interessa o resto.
   const participantes = (c.equipe ?? []).filter((e) => !e.principal);
   /*
@@ -199,6 +201,8 @@ export function CompromissoCard({
           <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium', cor.badge)}>
             <Gavel className="h-3 w-3" /> {rotuloTipo(c.tipo, tipos)}
           </span>
+          {/* Presencial ou remota, de relance — só em quem tem hora marcada (ver `comoVaiSerAtividade`). */}
+          {como && <SeloModalidade forma={como} />}
           {c.urgente && <SeloUrgente motivo={c.urgenteMotivo} desde={c.urgenteEm} />}
           {c.origemAutomatica && (
             <span
@@ -268,7 +272,9 @@ export function CompromissoCard({
             /* Aberta de hoje com a hora passada: informação, não alarme — cinza. */
             <p>Passou da hora</p>
           ) : null}
-          {c.local && <p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" /> {c.local}</p>}
+          {c.local && !(como && localEhSoAForma(c.local)) && (
+            <p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" /> {c.local}</p>
+          )}
           {/*
             A CHAMADA A UM TOQUE. O corpo do cartão já é clicável (abre a
             gaveta), então aqui é um botão que abre a aba nova sozinho — um

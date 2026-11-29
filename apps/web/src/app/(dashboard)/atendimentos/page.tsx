@@ -30,6 +30,7 @@ import {
   listarAtendimentos, contarAtendimentos, concluirAtendimento, excluirAtendimento,
   CanalAtendimento, DesfechoAtendimento, StatusAtendimento, AtendimentoLista, FiltroDaUrl, AcaoDeFechar,
   CANAIS, CANAL_LABEL, DESFECHO_LABEL, DESFECHO_COR, atalhosDaTriagem, formatDataHora,
+  MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, type ModalidadeAtendimento,
   corDoStatus, faltaConcluir, filtroDaUrl, filtroDoSeletorDeStatus, mensagemDaFalha, rotuloDoAssunto,
   oSeloDeSituacaoAcrescenta, tempoDoAtendimento, estadoDoTempoNaListagem,
   rotuloDoConcluirNoMenu, rotuloDoInstante, rotuloDoStatus, urlTemFiltro, valorDoSeletorDeStatus, vazioDaLista,
@@ -38,6 +39,7 @@ import {
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { diasDeAtraso, formatData, formatHora } from '@/lib/agenda';
 import { AvatarPessoa } from '@/components/ui/avatar-pessoa';
+import { SeloModalidade } from '@/components/ui/selo-modalidade';
 import { soOPrimeiroNome } from '@/lib/dashboard';
 import { V } from '@/lib/vocabulario';
 
@@ -102,6 +104,8 @@ function ListaAtendimentos() {
   const [fila, setFila] = useState<'' | FilaDoAtendimento>(inicial.fila);
   const [desfecho, setDesfecho] = useState<'' | DesfechoAtendimento>(inicial.desfecho);
   const [canal, setCanal] = useState<'' | CanalAtendimento>(inicial.canal);
+  /** Presencial ou remoto (28/11/2026) — mais um recorte, junto do canal. */
+  const [modalidade, setModalidade] = useState<'' | ModalidadeAtendimento>(inicial.modalidade);
   const [assunto, setAssunto] = useState(inicial.assunto);
   const [dataInicio, setDataInicio] = useState(inicial.dataInicio);
   const [dataFim, setDataFim] = useState(inicial.dataFim);
@@ -117,7 +121,7 @@ function ListaAtendimentos() {
 
   function aplicarFiltro(f: FiltroDaUrl) {
     setBusca(''); setBuscaDeb('');
-    setStatus(f.status); setFila(f.fila); setDesfecho(f.desfecho); setCanal(f.canal);
+    setStatus(f.status); setFila(f.fila); setDesfecho(f.desfecho); setCanal(f.canal); setModalidade(f.modalidade);
     setAssunto(f.assunto); setDataInicio(f.dataInicio); setDataFim(f.dataFim); setAtendente(f.atendente);
   }
 
@@ -152,13 +156,13 @@ function ListaAtendimentos() {
     const t = setTimeout(() => { setBuscaDeb(busca.trim()); setPage(1); }, 350);
     return () => clearTimeout(t);
   }, [busca]);
-  useEffect(() => { setPage(1); }, [status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente]);
+  useEffect(() => { setPage(1); }, [status, fila, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente]);
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
-    queryKey: ['atendimentos', buscaDeb, status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente, page],
+    queryKey: ['atendimentos', buscaDeb, status, fila, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente, page],
     queryFn: () => listarAtendimentos({
       busca: buscaDeb || undefined, status: status || undefined, fila: fila || undefined, desfecho: desfecho || undefined,
-      atendente: atendente || undefined, canal: canal || undefined, assunto: assunto || undefined,
+      atendente: atendente || undefined, canal: canal || undefined, modalidade: modalidade || undefined, assunto: assunto || undefined,
       dataInicio: dataInicio || undefined, dataFim: dataFim || undefined,
       page, pageSize: PAGE_SIZE,
     }),
@@ -172,10 +176,10 @@ function ListaAtendimentos() {
     sem número em vez de piscar tentando.
   */
   const { data: contagem } = useQuery({
-    queryKey: ['atendimentos', 'contagem', buscaDeb, desfecho, canal, assunto, dataInicio, dataFim, atendente],
+    queryKey: ['atendimentos', 'contagem', buscaDeb, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente],
     queryFn: () => contarAtendimentos({
       busca: buscaDeb || undefined, desfecho: desfecho || undefined, atendente: atendente || undefined,
-      canal: canal || undefined, assunto: assunto || undefined,
+      canal: canal || undefined, modalidade: modalidade || undefined, assunto: assunto || undefined,
       dataInicio: dataInicio || undefined, dataFim: dataFim || undefined,
     }),
     retry: false,
@@ -214,10 +218,10 @@ function ListaAtendimentos() {
   };
   const itens = data?.items ?? [];
   const totalPaginas = data?.totalPaginas ?? 1;
-  const filtrando = !!(buscaDeb || status || fila || desfecho || canal || assunto || dataInicio || dataFim || atendente);
+  const filtrando = !!(buscaDeb || status || fila || desfecho || canal || modalidade || assunto || dataInicio || dataFim || atendente);
   const vazio = vazioDaLista({ status, fila, atendente, filtrando });
   /** Os filtros que moram atrás do botão no celular — o número dele. */
-  const filtrosNoBotao = [assunto, canal, desfecho, dataInicio || dataFim, atendente].filter(Boolean).length;
+  const filtrosNoBotao = [assunto, canal, modalidade, desfecho, dataInicio || dataFim, atendente].filter(Boolean).length;
   const situacaoAtiva = valorDoSeletorDeStatus(status, fila);
 
   /**
@@ -245,11 +249,14 @@ function ListaAtendimentos() {
 
   function paraDesfecho(a: {
     id: string; numero: number; descricao: string; assunto?: string | null; assuntoOutro?: string | null;
+    modalidade?: ModalidadeAtendimento | null;
     filiado: { id: string; nomeCompleto: string; telefonePrincipal?: string | null; telefoneSecundario?: string | null };
   }): AtendimentoParaDesfecho {
     return {
       id: a.id, numero: a.numero, descricao: a.descricao,
       assunto: a.assunto ?? null, assuntoOutro: a.assuntoOutro ?? null,
+      // A consulta abre com a forma que a triagem classificou.
+      modalidade: a.modalidade ?? null,
       filiado: { id: a.filiado.id, nomeCompleto: a.filiado.nomeCompleto },
       // Por telefone ou vídeo, a tela de encaminhar diz por onde o advogado chega.
       telefones: { telefonePrincipal: a.filiado.telefonePrincipal, telefoneSecundario: a.filiado.telefoneSecundario },
@@ -268,7 +275,7 @@ function ListaAtendimentos() {
   }
   function limparFiltros() {
     setBusca('');
-    aplicarFiltro({ status: '', fila: '', desfecho: '', canal: '', assunto: '', dataInicio: '', dataFim: '', atendente: '' });
+    aplicarFiltro({ status: '', fila: '', desfecho: '', canal: '', modalidade: '', assunto: '', dataInicio: '', dataFim: '', atendente: '' });
   }
 
   /**
@@ -452,6 +459,10 @@ function ListaAtendimentos() {
       <select className={inputCls} value={canal} onChange={(e) => setCanal(e.target.value as any)} aria-label="Canal">
         <option value="">Todos os canais</option>
         {CANAIS.map((c) => <option key={c} value={c}>{CANAL_LABEL[c]}</option>)}
+      </select>
+      <select className={inputCls} value={modalidade} onChange={(e) => setModalidade(e.target.value as any)} aria-label="Presencial ou remoto">
+        <option value="">Presencial e remoto</option>
+        {MODALIDADES_ATENDIMENTO.map((m) => <option key={m} value={m}>{MODALIDADE_ATENDIMENTO_LABEL[m]}</option>)}
       </select>
       <select className={inputCls} value={desfecho} onChange={(e) => setDesfecho(e.target.value as any)} aria-label="Desfecho">
         <option value="">Todos os desfechos</option>
@@ -661,6 +672,7 @@ function ListaAtendimentos() {
                     )}
                     <EsperaCel a={a} />
                     <span className="text-muted-foreground">· {CANAL_LABEL[a.canal]}</span>
+                    {a.modalidade && <SeloModalidade forma={a.modalidade} />}
                   </div>
                   {podeEditar && faltaConcluir(a) && (
                     <Button
@@ -730,8 +742,15 @@ function ListaAtendimentos() {
                             )}
                             {a.filiado.nomeCompleto}
                           </span>
-                          <span className="mt-0.5 block text-xs text-muted-foreground">
+                          {/*
+                            O CANAL E A MODALIDADE JUNTOS, sob o nome: por onde
+                            chegou, em texto, e como vai ser atendido, no selo —
+                            o "remoto" é o que a triagem procura de relance para
+                            saber quem espera ligação.
+                          */}
+                          <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
                             {CANAL_LABEL[a.canal]}
+                            {a.modalidade && <SeloModalidade forma={a.modalidade} />}
                           </span>
                         </td>
                         <td className="px-4 py-3">

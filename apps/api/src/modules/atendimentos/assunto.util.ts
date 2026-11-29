@@ -12,8 +12,9 @@ import { AssuntoAtendimento, CanalAtendimento } from '@prisma/client';
  * `Record<Enum, string>` de propósito: um valor novo no enum quebra a
  * compilação aqui, em vez de sair "(VIDEO)" na tela de alguém.
  */
+/** "Balcão" (28/11/2026): "Presencial" passou a ser a modalidade — ver `CANAL_LABEL`, no web. */
 export const ROTULO_CANAL: Record<CanalAtendimento, string> = {
-  PRESENCIAL: 'Presencial',
+  PRESENCIAL: 'Balcão',
   WHATSAPP: 'WhatsApp',
   TELEFONE: 'Telefone',
   EMAIL: 'E-mail',

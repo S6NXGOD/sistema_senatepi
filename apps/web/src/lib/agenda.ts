@@ -910,7 +910,8 @@ export interface CriarCompromissoInput {
   status?: StatusCompromisso;
   inicio: string;
   fim: string;
-  local?: string;
+  /** Nulo na edição apaga (a API grava nulo): trocar "Por telefone" para presencial precisa disso. */
+  local?: string | null;
   descricao?: string;
   observacoesInternas?: string;
   urgente?: boolean;
@@ -1026,6 +1027,92 @@ export const TIPOS_COM_HORA: readonly string[] = ['CONSULTA_JURIDICA', 'REUNIAO'
 
 export function temHoraMarcada(tipo: string | null | undefined): boolean {
   return !!tipo && TIPOS_COM_HORA.includes(tipo);
+}
+
+/**
+ * COMO VAI SER A ATIVIDADE — presencial, por vídeo ou por telefone (28/11/2026).
+ *
+ * O dono: "ver se é remoto ou presencial vale pra agenda e prazos também". O
+ * cartão só mostrava o `local` com um alfinete — "Por telefone" ao lado de um
+ * alfinete, e NADA na consulta da sede, que é a maioria: não dava para saber de
+ * relance onde o advogado precisava estar.
+ *
+ * Sai do que a atividade já guarda, sem coluna nova: a consulta grava a forma no
+ * `local` ("Por chamada de vídeo", "Por telefone"; vazio = sede) e o link na
+ * coluna própria — a mesma tabela que a API usa (`LOCAL_DA_MODALIDADE`). Uma
+ * segunda fonte para a mesma coisa seria uma segunda verdade, livre para
+ * divergir da primeira.
+ *
+ * Só para quem tem HORA MARCADA (consulta, reunião, audiência, perícia): prazo e
+ * tarefa não são presenciais nem remotos, e um selo ali seria ruído.
+ */
+export type ComoVaiSer = 'PRESENCIAL' | 'VIDEO' | 'TELEFONE';
+
+export const LOCAL_POR_VIDEO = 'Por chamada de vídeo';
+export const LOCAL_POR_TELEFONE = 'Por telefone';
+
+const LOCAL_DE_EVENTO_REMOTO = /\b(virtual|online|on-line|videoconfer\w*|telepresencial|remot[ao])\b/i;
+
+/** O sufixo que o robô do Diário põe na audiência virtual (`audiencias-do-diario.service`, na API). */
+const SUFIXO_DA_AUDIENCIA_VIRTUAL = /\s*·\s*audiência virtual\s*$/i;
+
+/**
+ * O lugar escrito já diz que é a distância ("Sala virtual", "online")? Escolhido
+ * Presencial com um lugar assim, o selo leria o texto e voltaria a dizer "Por
+ * vídeo" — o formulário avisa antes de salvar.
+ */
+export function localDizRemoto(local: string | null | undefined): boolean {
+  return LOCAL_DE_EVENTO_REMOTO.test((local ?? '').replace(SUFIXO_DA_AUDIENCIA_VIRTUAL, ''));
+}
+
+export function comoVaiSerAtividade(c: {
+  tipo: string;
+  local?: string | null;
+  linkReuniao?: string | null;
+}): ComoVaiSer | null {
+  if (!temHoraMarcada(c.tipo)) return null;
+  const local = (c.local ?? '').trim();
+  if (local === LOCAL_POR_TELEFONE) return 'TELEFONE';
+  if (c.linkReuniao || local === LOCAL_POR_VIDEO || LOCAL_DE_EVENTO_REMOTO.test(local)) return 'VIDEO';
+  return 'PRESENCIAL';
+}
+
+/** O `local` é só o nome da forma ("Por telefone")? Aí o selo já diz, e a linha do alfinete sobra. */
+export function localEhSoAForma(local: string | null | undefined): boolean {
+  const l = (local ?? '').trim();
+  return l === LOCAL_POR_VIDEO || l === LOCAL_POR_TELEFONE;
+}
+
+/**
+ * O QUE O FORMULÁRIO DA AGENDA GRAVA EM `local` E NO LINK, pela forma escolhida.
+ *
+ * `undefined` não mexe no campo; `null` apaga (só na edição: trocar uma atividade
+ * "Por telefone" para presencial precisa apagar o "Por telefone", senão o selo
+ * continuaria dizendo remota). Sem hora marcada, o formulário grava como sempre
+ * gravou — local e link livres.
+ */
+export function formaParaGravar(p: {
+  comHora: boolean;
+  como: ComoVaiSer;
+  local: string;
+  /** O link já conferido (`normalizarLinkReuniao`), ou nulo. */
+  linkUrl: string | null;
+  ehEdicao: boolean;
+}): { local: string | null | undefined; linkReuniao: string | null | undefined } {
+  const apagar = p.ehEdicao ? null : undefined;
+  const lugar = localEhSoAForma(p.local) ? '' : p.local.trim();
+  if (!p.comHora) {
+    return { local: p.local.trim() || undefined, linkReuniao: p.linkUrl ?? apagar };
+  }
+  if (p.como === 'TELEFONE') return { local: LOCAL_POR_TELEFONE, linkReuniao: apagar };
+  if (p.como === 'VIDEO') return { local: lugar || LOCAL_POR_VIDEO, linkReuniao: p.linkUrl ?? apagar };
+  /*
+    PRESENCIAL. A audiência que o robô leu como virtual grava "1ª Vara · audiência
+    virtual": quem corrige para presencial quer a vara, não o "virtual" — que o
+    selo leria de novo como vídeo.
+  */
+  const semSufixo = lugar.replace(SUFIXO_DA_AUDIENCIA_VIRTUAL, '').trim();
+  return { local: semSufixo || apagar, linkReuniao: apagar };
 }
 
 /**

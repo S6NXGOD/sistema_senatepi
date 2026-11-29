@@ -26,6 +26,7 @@ import {
   comFraseDeCorrida, concluirAtendimentoPelaConsulta, reabrirAtendimentoFechadoPelaConsulta,
   travarAtendimentoAntesDaConsulta, type AtendimentoMexido,
 } from '../atendimentos/fechamento-pela-consulta';
+import { ehConsultaDoAtendimento, modalidadeDoAtendimentoPeloLocal } from '../atendimentos/encaminhamento.util';
 import { dadosDaRemarcacao, mesmoMinuto, recusarRemarcacaoParaOPassado } from './remarcacao.util';
 import {
   FRASE_CANCELAR_PELA_ROTA, FRASE_CONCLUIR_PELA_ROTA, statusDaCriacao, statusPelaEdicao,
@@ -1032,6 +1033,31 @@ export class AgendaService {
                 select: { usuarioId: true },
               })).map((e) => e.usuarioId)
             : equipeIds.map((e) => e.id),
+        });
+      }
+      /*
+        A CONSULTA DO ATENDIMENTO MUDOU DE FORMA PELA AGENDA (28/11/2026).
+
+        O "Como vai ser?" do formulário grava `local` e link. Sem isto, a consulta
+        passava para "Por telefone" na agenda e a lista da triagem continuava
+        dizendo "Presencial". Só a consulta que NASCEU do atendimento (o
+        seguimento herda o id, mas não é ela), só os tipos com hora marcada — a
+        tarefa sem hora não tem "como vai ser" — e só quando a edição mexeu na
+        forma. A regra é a do selo: `modalidadeDoAtendimentoPeloLocal`.
+      */
+      const atendimentoDaConsulta = dto.atendimentoId === undefined ? atual.atendimentoId : dto.atendimentoId || null;
+      const tipoDepois = dto.tipo ?? atual.tipo;
+      if (
+        atendimentoDaConsulta &&
+        ehConsultaDoAtendimento(atual) &&
+        atual.status !== StatusCompromisso.CANCELADO &&
+        (TIPOS_COM_HORA as readonly string[]).includes(tipoDepois) &&
+        (dto.local !== undefined || linkReuniao !== undefined)
+      ) {
+        const forma = await tx.compromisso.findUniqueOrThrow({ where: { id }, select: { local: true, linkReuniao: true } });
+        await tx.atendimento.updateMany({
+          where: { id: atendimentoDaConsulta },
+          data: { modalidade: modalidadeDoAtendimentoPeloLocal(forma.local, forma.linkReuniao) },
         });
       }
       return tx.compromisso.findUniqueOrThrow({ where: { id }, select: cardSelectPara(ctx.leitor) });

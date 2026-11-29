@@ -5,7 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   X, Search, Loader2, User, Send, FolderInput, AlertTriangle, ArrowRight,
-  Building2, Phone, Mail, Globe, Inbox, CheckCircle2, CalendarClock,
+  Building2, Phone, Mail, Globe, Inbox, CheckCircle2, CalendarClock, MapPin, Video,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,7 +18,8 @@ import {
   criarAtendimento, registrarDesfecho, concluirAtendimento, mensagemDaFalha,
   CanalAtendimento, CANAIS, CANAL_LABEL, DESTINOS_DO_NOVO, efeitoDoDestino, rotuloDoRegistrar,
   ASSUNTO_OUTRO_MAX, erroDoAssunto, limparAssuntoOutro,
-  type DestinoDoNovo,
+  MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, contatoDoAtendimentoRemoto, modalidadePeloCanal,
+  type DestinoDoNovo, type ModalidadeAtendimento,
 } from '@/lib/atendimentos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { AvisoCadastroIncompleto } from '@/components/filiados/aviso-cadastro-incompleto';
@@ -38,6 +39,11 @@ const ICONE_DO_CANAL: Record<CanalAtendimento, (p: { className?: string }) => JS
   TELEFONE: (p) => <Phone {...p} aria-hidden="true" />,
   EMAIL: (p) => <Mail {...p} aria-hidden="true" />,
   SITE: (p) => <Globe {...p} aria-hidden="true" />,
+};
+
+const ICONE_DA_MODALIDADE: Record<ModalidadeAtendimento, typeof Inbox> = {
+  PRESENCIAL: MapPin,
+  REMOTA: Video,
 };
 
 const ICONE_DO_DESTINO: Record<DestinoDoNovo, typeof Inbox> = {
@@ -86,6 +92,14 @@ export function NovoAtendimentoDrawer({
   const [buscando, setBuscando] = useState(false);
   const [canal, setCanal] = useState<CanalAtendimento>('PRESENCIAL');
   /**
+   * PRESENCIAL OU REMOTO (28/11/2026) — não é o canal: quem escreveu pelo
+   * WhatsApp pode vir à sede. A tela SUGERE pelo canal (`modalidadePeloCanal`)
+   * e para de seguir o canal no primeiro toque aqui: a escolha de alguém nunca
+   * é desfeita por outra escolha.
+   */
+  const [modalidade, setModalidade] = useState<ModalidadeAtendimento>('PRESENCIAL');
+  const [modalidadeTocada, setModalidadeTocada] = useState(false);
+  /**
    * SOBRE O QUE É — e por que fica em branco por padrão.
    *
    * O relatório precisa disto para responder "as pessoas vêm mais por nível ou
@@ -118,6 +132,7 @@ export function NovoAtendimentoDrawer({
       setFiliadoNome(filiadoPre?.nomeCompleto ?? '');
       setBusca(''); setResultados([]);
       setCanal('PRESENCIAL'); setDescricao(''); setAssunto(''); setAssuntoOutro('');
+      setModalidade(modalidadePeloCanal('PRESENCIAL')); setModalidadeTocada(false);
       /*
         A URGÊNCIA TAMBÉM ZERA (28/11/2026). O componente fica montado na página
         entre um registro e outro, e só os outros campos voltavam ao padrão: o
@@ -174,6 +189,7 @@ export function NovoAtendimentoDrawer({
       const novo = await criarAtendimento({
         filiadoId,
         canal,
+        modalidade,
         ...(assunto ? { assunto } : {}),
         // O texto só vai com Outro: um Outro trocado por Remuneração não leva
         // "aposentadoria" junto (a API também grava nulo nos demais).
@@ -209,6 +225,8 @@ export function NovoAtendimentoDrawer({
             assunto: novo.assunto ?? null,
             assuntoOutro: novo.assuntoOutro ?? null,
             filiado: { id: filiadoId, nomeCompleto: filiadoNome },
+            // A consulta nasce com a forma escolhida aqui (remoto abre em telefone).
+            modalidade: novo.modalidade ?? modalidade,
             recemRegistrado: true,
             telefones: fichaDoFiliado
               ? { telefonePrincipal: fichaDoFiliado.telefonePrincipal, telefoneSecundario: fichaDoFiliado.telefoneSecundario }
@@ -409,7 +427,10 @@ export function NovoAtendimentoDrawer({
                       key={c}
                       type="button"
                       aria-pressed={sel}
-                      onClick={() => setCanal(c)}
+                      onClick={() => {
+                        setCanal(c);
+                        if (!modalidadeTocada) setModalidade(modalidadePeloCanal(c));
+                      }}
                       className={cn(
                         'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3.5 text-sm transition-colors md:min-h-9',
                         sel
@@ -423,6 +444,58 @@ export function NovoAtendimentoDrawer({
                   );
                 })}
               </div>
+            </fieldset>
+
+            {/*
+              PRESENCIAL OU REMOTO — ao lado do canal porque é ali que a pergunta
+              aparece, mas não é a mesma: o canal é por onde a demanda CHEGOU, e
+              isto é como a pessoa vai SER atendida. Dois botões, sempre com um
+              escolhido: a lista e a agenda nunca ficam sem a resposta.
+            */}
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1.5 text-sm font-medium">Presencial ou remoto? *</legend>
+              <div className="grid grid-cols-2 gap-2">
+                {MODALIDADES_ATENDIMENTO.map((m) => {
+                  const Icone = ICONE_DA_MODALIDADE[m];
+                  const sel = modalidade === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={sel}
+                      onClick={() => { setModalidade(m); setModalidadeTocada(true); }}
+                      className={cn(
+                        'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-3 text-sm transition-colors md:min-h-9',
+                        sel
+                          ? 'border-brand-700 bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-700 dark:border-brand-400 dark:bg-brand-900/20 dark:text-brand-200 dark:ring-brand-400'
+                          : 'border-input text-foreground/80 hover:bg-muted',
+                      )}
+                    >
+                      <Icone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {MODALIDADE_ATENDIMENTO_LABEL[m]}
+                    </button>
+                  );
+                })}
+              </div>
+              {(() => {
+                // Remoto: por onde a triagem vai falar com a pessoa — o número da ficha.
+                const contato = modalidade === 'REMOTA' ? contatoDoAtendimentoRemoto(fichaDoFiliado) : null;
+                if (!contato) return null;
+                return (
+                  <p
+                    className={cn(
+                      'flex items-start gap-1.5 text-xs',
+                      contato.falta ? 'text-amber-800 dark:text-amber-300' : 'text-muted-foreground',
+                    )}
+                    aria-live="polite"
+                  >
+                    {contato.falta
+                      ? <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      : <Phone className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                    {contato.texto}
+                  </p>
+                );
+              })()}
             </fieldset>
 
             {/* Assunto — o que o relatório soma. Ver o comentário do estado. */}

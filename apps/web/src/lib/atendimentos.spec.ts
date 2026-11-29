@@ -230,11 +230,13 @@ describe('linkWhatsApp delega à regra única de lib/whatsapp', () => {
 describe('recorte vindo da URL', () => {
   it('lê o que conhece e ignora o resto', () => {
     expect(filtroDaUrl(params('assunto=OUTRO&status=PENDENTE&dataInicio=2026-08-01&dataFim=2026-08-31'))).toEqual({
-      status: 'PENDENTE', fila: '', desfecho: '', canal: '', assunto: 'OUTRO', dataInicio: '2026-08-01', dataFim: '2026-08-31', atendente: '',
+      status: 'PENDENTE', fila: '', desfecho: '', canal: '', modalidade: '', assunto: 'OUTRO', dataInicio: '2026-08-01', dataFim: '2026-08-31', atendente: '',
     });
-    expect(filtroDaUrl(params('assunto=INVENTADO&status=QUALQUER&canal=VIDEO&dataInicio=01/08/2026&atendente=joao'))).toEqual({
-      status: '', fila: '', desfecho: '', canal: '', assunto: '', dataInicio: '', dataFim: '', atendente: '',
+    expect(filtroDaUrl(params('assunto=INVENTADO&status=QUALQUER&canal=VIDEO&modalidade=HIBRIDA&dataInicio=01/08/2026&atendente=joao'))).toEqual({
+      status: '', fila: '', desfecho: '', canal: '', modalidade: '', assunto: '', dataInicio: '', dataFim: '', atendente: '',
     });
+    expect(filtroDaUrl(params('modalidade=REMOTA'))).toMatchObject({ modalidade: 'REMOTA' });
+    expect(urlTemFiltro(params('modalidade=PRESENCIAL'))).toBe(true);
     expect(urlTemFiltro(params('atendimento=abc'))).toBe(false);
     expect(urlTemFiltro(params('assunto=OUTRO'))).toBe(true);
   });

@@ -782,6 +782,21 @@ describe('a modalidade do atendimento', () => {
     expect(semEla.gravado.atendimentoCreate[0].data.modalidade).toBeNull();
   });
 
+  /*
+    O LOG NÃO DIZ "Presencial, presencial" (28/11/2026): o canal de quem veio à
+    sede passou a se chamar Balcão, e a modalidade vai no masculino do
+    atendimento.
+  */
+  it('o log do registro diz o canal e a modalidade sem repetir a palavra', async () => {
+    const balcao = montar();
+    await balcao.svc.criar({ ...NOVO, canal: 'PRESENCIAL', modalidade: 'PRESENCIAL' } as never, { userId: 'u-balcao' });
+    expect((balcao.audit.registrar.mock.calls[0] as any[])[0].descricao).toContain('(Balcão, presencial)');
+
+    const zap = montar();
+    await zap.svc.criar({ ...NOVO, modalidade: 'REMOTA' } as never, { userId: 'u-balcao' });
+    expect((zap.audit.registrar.mock.calls[0] as any[])[0].descricao).toContain('(WhatsApp, remoto)');
+  });
+
   describe('marcar a consulta decide a modalidade', () => {
     beforeEach(() => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
@@ -845,7 +860,7 @@ describe('a modalidade do atendimento', () => {
       await m.svc.atualizarModalidade('a-1', { modalidade: 'REMOTA' } as never, { userId: 'u' });
       expect(m.gravado.atendimentoUpdate).toEqual([{ where: { id: 'a-1' }, data: { modalidade: 'REMOTA' } }]);
       const registro = (m.audit.registrar.mock.calls[0] as any[])[0];
-      expect(registro.descricao).toContain('de "não classificada" para "Remota"');
+      expect(registro.descricao).toBe('Atendimento #12: passou de sem classificação para remoto');
     });
 
     it('a mesma escolha de novo não grava nada', async () => {
@@ -855,7 +870,7 @@ describe('a modalidade do atendimento', () => {
       expect(m.audit.registrar).not.toHaveBeenCalled();
     });
 
-    /** Duas verdades sobre a mesma pessoa: a lista diria "Remota" e o advogado esperaria na sede. */
+    /** Duas verdades sobre a mesma pessoa: a lista diria "Remoto" e o advogado esperaria na sede. */
     it('com consulta de pé, quem decide é a consulta — e a recusa diz onde mudar', async () => {
       const marcada = {
         id: 'c-1', tipo: 'CONSULTA_JURIDICA', status: 'PENDENTE', inicio: new Date('2099-01-05T12:00:00Z'),

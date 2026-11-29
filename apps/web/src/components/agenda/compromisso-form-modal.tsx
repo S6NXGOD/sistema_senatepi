@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  X, Search, Loader2, User, Save, CalendarClock, MapPin, Gavel, AlertTriangle, Users, Video,
+  X, Search, Loader2, User, Save, CalendarClock, MapPin, Gavel, AlertTriangle, Users, Video, Phone,
 } from 'lucide-react';
 import { normalizarLinkReuniao } from '@/lib/link-reuniao';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,7 @@ import { SeletorProcesso } from '@/components/processos/seletor-processo';
 import {
   criarCompromisso, atualizarCompromisso, listarResponsaveis,
   Compromisso, TipoCompromisso, formatData,
+  comoVaiSerAtividade, formaParaGravar, localDizRemoto, localEhSoAForma, temHoraMarcada, type ComoVaiSer,
 } from '@/lib/agenda';
 import { useTiposEvento } from '@/lib/use-tipos-evento';
 import { V } from '@/lib/vocabulario';
@@ -64,6 +65,12 @@ export function CompromissoFormModal({
   const [local, setLocal] = useState('');
   /** O que a pessoa colou — pode ser o convite inteiro; a regra extrai o link. */
   const [linkReuniao, setLinkReuniao] = useState('');
+  /**
+   * PRESENCIAL, POR VÍDEO OU POR TELEFONE (28/11/2026) — só nos tipos com hora
+   * marcada. Grava no mesmo `local`/link que a consulta da triagem usa, para o
+   * selo do cartão ler uma fonte só (`comoVaiSerAtividade`).
+   */
+  const [como, setComo] = useState<ComoVaiSer>('PRESENCIAL');
   const [descricao, setDescricao] = useState('');
   const [obsInternas, setObsInternas] = useState('');
   const [urgente, setUrgente] = useState(false);
@@ -113,8 +120,10 @@ export function CompromissoFormModal({
       const f = splitLocal(editar.fim);
       setTitulo(editar.titulo); setTipo(editar.tipo); setResponsavelId(editar.responsavel.id);
       setInicioData(i.data); setInicioHora(i.hora); setFimData(f.data); setFimHora(f.hora);
-      setLocal(editar.local ?? ''); setDescricao(editar.descricao ?? '');
+      // "Por telefone" no local é a forma, e a forma agora mora no controle: o campo abre vazio.
+      setLocal(localEhSoAForma(editar.local) ? '' : editar.local ?? ''); setDescricao(editar.descricao ?? '');
       setLinkReuniao(editar.linkReuniao ?? '');
+      setComo(comoVaiSerAtividade(editar) ?? 'PRESENCIAL');
       setObsInternas(''); setUrgente(editar.urgente);
       setUrgenteMotivo(editar.urgenteMotivo ?? '');
       setParticipantes(
@@ -132,7 +141,7 @@ export function CompromissoFormModal({
       setLocal(''); setDescricao(''); setObsInternas(''); setUrgente(false);
       // Sem isto, abrir "Nova atividade" depois de editar outra herdava a
       // equipe, o motivo de urgência e o link da anterior.
-      setUrgenteMotivo(''); setParticipantes([]); setLinkReuniao('');
+      setUrgenteMotivo(''); setParticipantes([]); setLinkReuniao(''); setComo('PRESENCIAL');
       setFiliadoId(pre?.filiadoId ?? ''); setFiliadoNome(pre?.filiadoNome ?? '');
       setProcessoId(''); setAtendimentoId(pre?.atendimentoId ?? '');
     }
@@ -164,11 +173,15 @@ export function CompromissoFormModal({
       const inicio = ehEdicao && mesmoMinuto(inicioDigitado, editar!.inicio) ? editar!.inicio : inicioDigitado;
       const fim = ehEdicao && mesmoMinuto(fimDigitado, editar!.fim) ? editar!.fim : fimDigitado;
       const link = normalizarLinkReuniao(linkReuniao);
+      // A forma (presencial, vídeo, telefone) decide o que vai em `local` e no link — ver `formaParaGravar`.
+      const forma = formaParaGravar({
+        comHora: temHoraMarcada(tipo), como, local, linkUrl: link?.ok ? link.url : null, ehEdicao,
+      });
       const dto = {
         titulo: titulo.trim(), tipo, inicio, fim,
-        local: local.trim() || undefined,
+        local: forma.local,
         // Vazio na edição apaga o link; na criação, simplesmente não vai.
-        linkReuniao: link?.ok ? link.url : ehEdicao ? null : undefined,
+        linkReuniao: forma.linkReuniao,
         descricao: descricao.trim() || undefined,
         observacoesInternas: obsInternas.trim() || undefined,
         urgente,
@@ -201,7 +214,8 @@ export function CompromissoFormModal({
       return toast.error('Diga por que é urgente — sem motivo, a marca não pode ser revista depois.');
     }
     const link = normalizarLinkReuniao(linkReuniao);
-    if (link && !link.ok) return toast.error(link.erro);
+    // Só confere o link que vai ser gravado: presencial ou por telefone, ele nem aparece.
+    if (mostraLink && link && !link.ok) return toast.error(link.erro);
     const inicio = combinar(inicioData, inicioHora);
     if (!inicio) return toast.error('Informe a data e hora de início.');
     if (fimData) {
@@ -212,6 +226,10 @@ export function CompromissoFormModal({
   }
 
   const remarcaAviso = ehEdicao && editar && !mesmoMinuto(combinar(inicioData, inicioHora), editar.inicio);
+  /** Com hora marcada, a forma decide os campos; sem hora, local e link livres, como sempre. */
+  const comHora = temHoraMarcada(tipo);
+  const mostraLocal = !comHora || como !== 'TELEFONE';
+  const mostraLink = !comHora || como === 'VIDEO';
   const linkAvaliado = normalizarLinkReuniao(linkReuniao);
 
   if (!open) return null;
@@ -321,11 +339,67 @@ export function CompromissoFormModal({
             )}
           </div>
 
+          {/*
+            COMO VAI SER — presencial ou remota, à vista (28/11/2026). Só nos
+            tipos com hora marcada: consulta, reunião, audiência e perícia têm
+            lugar e alguém do outro lado; prazo e tarefa não. É a mesma escolha
+            do "Encaminhar" da triagem, e grava no mesmo lugar.
+          */}
+          {comHora && (
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1.5 text-sm font-medium">Como vai ser?</legend>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { v: 'PRESENCIAL', rotulo: 'Presencial', Icone: MapPin },
+                  { v: 'VIDEO', rotulo: 'Por vídeo', Icone: Video },
+                  { v: 'TELEFONE', rotulo: 'Por telefone', Icone: Phone },
+                ] as const).map(({ v, rotulo, Icone }) => (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={como === v}
+                    onClick={() => setComo(v)}
+                    className={cn(
+                      // No celular, ícone sobre o texto: lado a lado, "Por telefone" quebrava em duas linhas a 400 px.
+                      'flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 py-1.5 text-[13px] leading-tight transition-colors sm:min-h-10 sm:flex-row sm:gap-1.5 sm:text-sm',
+                      como === v
+                        ? 'border-brand-700 bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-700 dark:border-brand-400 dark:bg-brand-900/20 dark:text-brand-200 dark:ring-brand-400'
+                        : 'border-input hover:bg-muted',
+                    )}
+                  >
+                    <Icone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {rotulo}
+                  </button>
+                ))}
+              </div>
+              {como === 'TELEFONE' && (
+                <p className="text-xs text-muted-foreground">
+                  Sem endereço nem link: combine antes quem liga para quem, e em qual número.
+                </p>
+              )}
+            </fieldset>
+          )}
+
           {/* Local */}
-          <div className="space-y-1.5">
-            <label className="flex items-center gap-1.5 text-sm font-medium"><MapPin className="h-4 w-4 text-muted-foreground" /> Local</label>
-            <Input placeholder="Ex: 1ª Vara do Trabalho de Teresina" value={local} onChange={(e) => setLocal(e.target.value)} />
-          </div>
+          {mostraLocal && (
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-1.5 text-sm font-medium">
+                <MapPin className="h-4 w-4 text-muted-foreground" /> {comHora ? (como === 'VIDEO' ? 'Onde' : 'Onde vai ser') : 'Local'}
+                {comHora && como === 'VIDEO' && <span className="font-normal text-muted-foreground">(opcional)</span>}
+              </label>
+              <Input
+                placeholder={comHora && como === 'VIDEO' ? 'Ex.: 1ª Vara — audiência telepresencial' : 'Ex: 1ª Vara do Trabalho de Teresina'}
+                value={local}
+                onChange={(e) => setLocal(e.target.value)}
+              />
+              {comHora && como === 'PRESENCIAL' && localDizRemoto(local) && (
+                <p className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  O local diz que é a distância, e o cartão vai mostrar “Por vídeo”. Se for presencial, tire a palavra.
+                </p>
+              )}
+            </div>
+          )}
 
           {/*
             O LINK DA CHAMADA — conferido ENQUANTO se cola, pela mesma regra que
@@ -333,10 +407,11 @@ export function CompromissoFormModal({
             link não serve só depois de salvar é voltar ao formulário com o
             filiado esperando na chamada.
           */}
+          {mostraLink && (
           <div className="space-y-1.5">
             <label htmlFor="link-da-chamada" className="flex items-center gap-1.5 text-sm font-medium">
               <Video className="h-4 w-4 text-muted-foreground" /> Link da chamada{' '}
-              <span className="font-normal text-muted-foreground">(se for por vídeo)</span>
+              <span className="font-normal text-muted-foreground">{comHora ? '(cole agora ou depois)' : '(se for por vídeo)'}</span>
             </label>
             <Input
               id="link-da-chamada"
@@ -360,6 +435,7 @@ export function CompromissoFormModal({
               </p>
             )}
           </div>
+          )}
 
           {/* Filiado vinculado */}
           <div className="space-y-1.5">

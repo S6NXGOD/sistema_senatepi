@@ -39,12 +39,15 @@ import {
   modoDoFechamento, nomeDeQuemAtende, podeMarcarNovaConsulta, rotuloDaModalidadeNoCartao, rotuloDoAssunto,
   rotuloDoInstante, rotuloDoStatus, textoDaConsultaSemRegistro, textoDaRemarcada, textoDoFechaSozinho,
   tomDoEncaminhamento, type FilaNaResposta,
+  MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, atualizarModalidadeDoAtendimento,
+  modalidadeTravadaPelaConsulta, type ModalidadeAtendimento,
 } from '@/lib/atendimentos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { formatNPU } from '@/lib/processos';
 import { mascararCpf } from '@/lib/utils';
 import { V } from '@/lib/vocabulario';
 import { AvatarPessoa } from '@/components/ui/avatar-pessoa';
+import { SeloModalidade } from '@/components/ui/selo-modalidade';
 
 const inputCls = 'h-12 w-full rounded-md border border-input bg-background px-3 text-base md:h-10 md:text-sm';
 
@@ -263,6 +266,14 @@ export function AtendimentoDrawer({
                 onSalvo={invalidar}
               />
 
+              <ModalidadeDoAtendimento
+                atendimentoId={at.id}
+                modalidade={at.modalidade ?? null}
+                travada={modalidadeTravadaPelaConsulta(at.encaminhamento)}
+                podeEditar={podeEditar}
+                onSalvo={invalidar}
+              />
+
               <div>
                 <p className="text-xs uppercase tracking-wide text-muted-foreground">Demanda</p>
                 <p className="whitespace-pre-wrap text-sm">{at.descricao}</p>
@@ -376,6 +387,7 @@ export function AtendimentoDrawer({
                       onRegistrarDesfecho({
                         id: at.id, numero: at.numero, descricao: at.descricao,
                         assunto: at.assunto, assuntoOutro: at.assuntoOutro ?? null,
+                        modalidade: at.modalidade ?? null,
                         filiado: { id: filiado.id, nomeCompleto: filiado.nomeCompleto },
                         telefones: { telefonePrincipal: filiado.telefonePrincipal, telefoneSecundario: filiado.telefoneSecundario },
                       });
@@ -397,6 +409,7 @@ export function AtendimentoDrawer({
                       onRegistrarDesfecho({
                         id: at.id, numero: at.numero, descricao: at.descricao,
                         assunto: at.assunto, assuntoOutro: at.assuntoOutro ?? null,
+                        modalidade: at.modalidade ?? null,
                         filiado: { id: filiado.id, nomeCompleto: filiado.nomeCompleto },
                         telefones: { telefonePrincipal: filiado.telefonePrincipal, telefoneSecundario: filiado.telefoneSecundario },
                         novaConsulta: true,
@@ -640,6 +653,72 @@ function BlocoDoFechamento({ at }: { at: Parameters<typeof fraseDoFechamento>[0]
  * "Classificar" quando está vazio. Vai pela rota própria do assunto, que
  * registra de onde para onde na auditoria.
  */
+/**
+ * PRESENCIAL OU REMOTO, NA GAVETA (28/11/2026) — para classificar o atendimento
+ * de antes do campo e corrigir o de agora. Um toque troca: é classificação, não
+ * fechamento, e o toast diz o que ficou gravado.
+ *
+ * Com consulta de pé, fica só o selo: quem diz como vai ser é a consulta, e a
+ * troca mora em "Mudar como vai ser", no cartão dela logo abaixo — que acerta a
+ * agenda e o atendimento de uma vez. A API recusaria do mesmo jeito.
+ */
+function ModalidadeDoAtendimento({
+  atendimentoId, modalidade, travada, podeEditar, onSalvo,
+}: {
+  atendimentoId: string;
+  modalidade: ModalidadeAtendimento | null;
+  travada: boolean;
+  podeEditar: boolean;
+  onSalvo: () => void;
+}) {
+  const mudar = useMutation({
+    mutationFn: (m: ModalidadeAtendimento) => atualizarModalidadeDoAtendimento(atendimentoId, m),
+    onSuccess: (_r, m) => {
+      toast.success(`Atendimento marcado como ${MODALIDADE_ATENDIMENTO_LABEL[m].toLowerCase()}.`);
+      onSalvo();
+    },
+    onError: (e: any) => toast.error(mensagemDaFalha(e, 'Não foi possível mudar.')),
+  });
+
+  if (!podeEditar || travada) {
+    return modalidade ? <SeloModalidade forma={modalidade} /> : null;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {!modalidade && <span className="text-sm text-muted-foreground">Presencial ou remoto?</span>}
+      <div role="group" aria-label="Presencial ou remoto" className="inline-flex rounded-full border border-input p-0.5">
+        {MODALIDADES_ATENDIMENTO.map((m) => {
+          const sel = modalidade === m;
+          const Icone = m === 'PRESENCIAL' ? MapPin : Video;
+          return (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={sel}
+              disabled={mudar.isPending}
+              onClick={() => { if (!sel) mudar.mutate(m); }}
+              className={cn(
+                'inline-flex min-h-10 items-center gap-1.5 rounded-full px-3 text-sm transition-colors md:min-h-8',
+                sel
+                  ? m === 'REMOTA'
+                    ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+                    : 'bg-muted font-medium text-foreground'
+                  : 'text-foreground/70 hover:bg-muted',
+              )}
+            >
+              {mudar.isPending && mudar.variables === m
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                : <Icone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+              {MODALIDADE_ATENDIMENTO_LABEL[m]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function AssuntoDoAtendimento({
   atendimentoId, assunto, assuntoOutro, podeEditar, onSalvo,
 }: {

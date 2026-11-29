@@ -127,9 +127,12 @@ describe('a triagem não responde mais pelo advogado', () => {
     // 28/11/2026: o select de status virou atalhos com o número — a mesma regra, outro gesto.
     expect(PAGINA).toContain('const f = filtroDoSeletorDeStatus(at.valor);');
     // 15/09/2026: o "Só os meus" (`atendente`) entrou no filtro, então entra na chave e na volta à página 1.
-    expect(PAGINA).toContain("queryKey: ['atendimentos', buscaDeb, status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente, page]");
-    expect(PAGINA).toContain('useEffect(() => { setPage(1); }, [status, fila, desfecho, canal, assunto, dataInicio, dataFim, atendente]);');
+    // 28/11/2026: a `modalidade` (presencial ou remoto) também — na lista E na contagem dos atalhos.
+    expect(PAGINA).toContain("queryKey: ['atendimentos', buscaDeb, status, fila, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente, page]");
+    expect(PAGINA).toContain("queryKey: ['atendimentos', 'contagem', buscaDeb, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente]");
+    expect(PAGINA).toContain('useEffect(() => { setPage(1); }, [status, fila, desfecho, canal, modalidade, assunto, dataInicio, dataFim, atendente]);');
     expect(PAGINA).toContain('fila: fila || undefined');
+    expect(PAGINA.match(/modalidade: modalidade \|\| undefined/g)).toHaveLength(2);
   });
 });
 

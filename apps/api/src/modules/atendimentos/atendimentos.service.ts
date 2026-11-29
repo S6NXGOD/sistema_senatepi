@@ -33,8 +33,8 @@ import {
   MudarModalidadeConsultaDto, MudarStatusAtendimentoDto, RegistrarDesfechoDto,
 } from './dto/atendimentos.dto';
 
-/** Como a modalidade aparece no log e nas frases. */
-const ROTULO_MODALIDADE: Record<'PRESENCIAL' | 'REMOTA', string> = { PRESENCIAL: 'Presencial', REMOTA: 'Remota' };
+/** Como a modalidade aparece no log: "atendimento presencial", "atendimento remoto" — o mesmo do web. */
+const ROTULO_MODALIDADE: Record<'PRESENCIAL' | 'REMOTA', string> = { PRESENCIAL: 'presencial', REMOTA: 'remoto' };
 
 interface Ctx {
   ip?: string;
@@ -127,7 +127,7 @@ export class AtendimentosService {
 
     await this.auditar(AcaoAuditoria.CREATE, atendimento.id, ctx,
       `Atendimento #${atendimento.numero} (${ROTULO_CANAL[dto.canal]}`
-        + `${dto.modalidade ? `, ${ROTULO_MODALIDADE[dto.modalidade].toLowerCase()}` : ''}) registrado para ${filiado.nomeCompleto}`,
+        + `${dto.modalidade ? `, ${ROTULO_MODALIDADE[dto.modalidade]}` : ''}) registrado para ${filiado.nomeCompleto}`,
       {
         filiadoId: filiado.id,
         canal: dto.canal,
@@ -820,9 +820,9 @@ export class AtendimentosService {
     }
 
     await this.prisma.atendimento.update({ where: { id }, data: { modalidade: dto.modalidade } });
-    const de = at.modalidade ? ROTULO_MODALIDADE[at.modalidade] : 'não classificada';
+    const de = at.modalidade ? ROTULO_MODALIDADE[at.modalidade] : 'sem classificação';
     await this.auditar(AcaoAuditoria.UPDATE, id, ctx,
-      `Atendimento #${at.numero}: modalidade de "${de}" para "${ROTULO_MODALIDADE[dto.modalidade]}"`,
+      `Atendimento #${at.numero}: passou de ${de} para ${ROTULO_MODALIDADE[dto.modalidade]}`,
       { alteracoes: [{ campo: 'modalidade', label: 'Modalidade', de: at.modalidade, para: dto.modalidade }] } as unknown as Prisma.InputJsonValue);
     return this.detalhe(id);
   }

@@ -27,6 +27,8 @@ import {
   rotuloDesfecho, CATEGORIA_CANCELAMENTO_LABEL, diaBRDe, acaoPrincipalDoCartao,
   quandoTerminou, diferencaDoDiaMarcado, resumoDeAnexos,
 } from '@/lib/agenda';
+import { comoVaiSerAtividade, localEhSoAForma } from '@/lib/agenda';
+import { SeloModalidade } from '@/components/ui/selo-modalidade';
 import { useTiposEvento } from '@/lib/use-tipos-evento';
 import { useAuth } from '@/lib/auth';
 import { podeEditar, podeVer } from '@/lib/permissoes';
@@ -191,6 +193,8 @@ export function CompromissoDrawer({
 
   /** Só vira botão o link que passa pela mesma regra do servidor. */
   const linkAvaliado = c?.linkReuniao ? normalizarLinkReuniao(c.linkReuniao) : null;
+  /** Presencial, por vídeo ou por telefone — só nas que têm hora marcada (ver `comoVaiSerAtividade`). */
+  const comoVaiSer = c ? comoVaiSerAtividade(c) : null;
   const linkDaChamada = linkAvaliado?.ok ? linkAvaliado : null;
 
   async function copiarLink() {
@@ -226,6 +230,8 @@ export function CompromissoDrawer({
           <div className="mb-1 flex flex-wrap items-center gap-1.5">
             {c && <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-medium', corDeTipo(c.tipo, tipos).badge)}>{rotuloTipo(c.tipo, tipos)}</span>}
             {c && <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-medium', STATUS_COR[c.status])}>{STATUS_LABEL[c.status]}</span>}
+            {/* Presencial ou remota — a mesma regra do cartão. */}
+            {comoVaiSer && <SeloModalidade forma={comoVaiSer} />}
             {c?.urgente && <SeloUrgente motivo={c.urgenteMotivo} desde={c.urgenteEm} />}
           </div>
           <h3 className="truncate text-lg font-bold">{c?.titulo ?? (isError ? 'Atividade' : 'Carregando…')}</h3>
@@ -275,7 +281,7 @@ export function CompromissoDrawer({
                 </span>
               )}
             </p>
-            {c.local && <p className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 shrink-0 text-muted-foreground" /> {c.local}</p>}
+            {c.local && !(comoVaiSer && localEhSoAForma(c.local)) && <p className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 shrink-0 text-muted-foreground" /> {c.local}</p>}
             {/*
               A CHAMADA, A UM TOQUE — botão grande porque é a ação do momento:
               quem abre a gaveta de uma consulta por vídeo às 10h está atrasado
