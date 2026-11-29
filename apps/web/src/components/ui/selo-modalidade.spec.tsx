@@ -55,11 +55,13 @@ describe('a modalidade em cada tela que o dono pediu', () => {
     expect(ler('components/agenda/compromisso-drawer.tsx')).toMatch(/\{comoVaiSer && <SeloModalidade forma=\{comoVaiSer\} \/>\}/);
   });
 
-  it('o Novo atendimento manda a modalidade escolhida — e o passo da consulta a recebe', () => {
+  it('o Novo atendimento manda a modalidade escolhida — e a consulta nasce com a forma dela', () => {
     const fonte = ler('components/atendimentos/novo-atendimento-drawer.tsx');
     expect(fonte).toMatch(/criarAtendimento\(\{\s*filiadoId,\s*canal,\s*modalidade,/);
-    expect(fonte).toMatch(/modalidade: novo\.modalidade \?\? modalidade,/);
+    // Presencial é na sede; remoto abre por telefone — a forma segue o "Presencial ou remoto?".
+    expect(fonte).toContain("setFormaDaConsulta((f) => (modalidade === 'PRESENCIAL' ? 'SEDE' : f === 'SEDE' ? 'TELEFONE' : f));");
+    expect(fonte).toContain("formas={modalidade === 'REMOTA' ? ['TELEFONE', 'VIDEO'] : []}");
     expect(ler('components/atendimentos/registrar-desfecho-modal.tsx'))
-      .toContain('setModalidade(consultaPelaModalidade(atendimento?.modalidade))');
+      .toContain('reiniciarConsulta(consultaPelaModalidade(atendimento?.modalidade))');
   });
 });

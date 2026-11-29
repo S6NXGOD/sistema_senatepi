@@ -91,9 +91,10 @@ describe('assunto no registro do desfecho', () => {
 
 /** Convite do Teams passa de 200 caracteres sem espaço: a 400 px a ajuda saía da caixa. */
 describe('link da chamada no diálogo estreito', () => {
+  // Desde 28/11/2026 o link mora no painel de marcar, que o modal e o Novo atendimento compartilham.
   it('a linha de ajuda do link quebra em qualquer ponto', () => {
-    const modal = codigo('components/atendimentos/registrar-desfecho-modal.tsx');
-    expect(modal).toMatch(/id=\{`\$\{tituloId\}-link-ajuda`\}\s*className=\{cn\('break-all /);
+    const painel = codigo('components/atendimentos/painel-da-consulta.tsx');
+    expect(painel).toMatch(/id=\{`\$\{idBase\}-link-ajuda`\}\s*className=\{cn\('break-all /);
   });
 });
 

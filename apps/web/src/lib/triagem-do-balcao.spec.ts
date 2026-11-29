@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import {
-  ATALHOS_DA_TRIAGEM, atalhosDaTriagem, contatoDaConsultaRemota, efeitoDoDestino, horaDaConsulta,
+  ATALHOS_DA_TRIAGEM, atalhosDaTriagem, contatoDaConsultaRemota, efeitoDoDestino,
   rotuloDoRegistrar, telefoneParaLer, tempoDoAtendimento, estadoDoTempoNaListagem, filtroDoSeletorDeStatus,
-  DESTINOS_DO_NOVO,
+  DESTINOS_DO_NOVO, corpoDaConsultaNova, erroDaConsultaNova, ninguemNaHora, type ConsultaNova,
 } from './atendimentos';
 import { plantaoPelaHora, turnoCobre } from './escalas';
 
@@ -52,16 +52,12 @@ describe('o plantão é conferido contra a hora da consulta', () => {
     expect(plantaoPelaHora(plantao, null)).toBe(plantao);
   });
 
-  it('a hora da consulta é a digitada; em branco, as 9h que o servidor grava', () => {
-    expect(horaDaConsulta('2026-12-02T15:30')).toBe('15:30');
-    expect(horaDaConsulta('')).toBe('09:00');
-  });
-
-  it('o modal de encaminhar usa a hora da consulta, e não o relógio', () => {
-    const modal = ler('components/atendimentos/registrar-desfecho-modal.tsx');
-    expect(modal).toContain('const noHorario = turnoCobre(item, hora);');
-    expect(modal).toContain('plantaoPelaHora(');
-    expect(modal).not.toContain('estaNoHorario(');
+  /** Desde 28/11/2026 a escala é lida pelo painel de marcar — o mesmo no modal e no Novo atendimento. */
+  it('o painel de marcar usa a hora da consulta, e não o relógio', () => {
+    const painel = ler('components/atendimentos/painel-da-consulta.tsx');
+    expect(painel).toContain('const noHorario = !!c.hora && turnoCobre(item, c.hora);');
+    expect(painel).toContain('plantaoPelaHora(escala.data?.plantao ?? [], hora || null)');
+    expect(painel).not.toContain('estaNoHorario(');
   });
 });
 
@@ -116,15 +112,91 @@ describe('o novo atendimento decide o que acontece depois', () => {
     expect(novo).toContain("setUrgente(false); setUrgenteMotivo('');");
   });
 
-  /** Encadear, e não copiar: a consulta é marcada pela MESMA tela de encaminhar da lista. */
-  it('marcar consulta abre o encaminhar de sempre, já direto, e resolvido usa as rotas de sempre', () => {
+  /*
+    A CONSULTA SE MARCA NA PRÓPRIA TELA (28/11/2026, 2ª versão) — e pelo MESMO
+    painel do "Registrar desfecho" da lista. Juntar não pode virar copiar: os dois
+    usam `PainelDaConsulta` e `useConsultaDoEncaminhamento`, e a gravação passa
+    pelas rotas de sempre.
+  */
+  it('marcar consulta usa o painel de sempre, aqui mesmo, e grava pelas rotas de sempre', () => {
     const novo = ler('components/atendimentos/novo-atendimento-drawer.tsx');
-    expect(novo).toContain('<RegistrarDesfechoModal');
-    expect(novo).toContain('recemRegistrado: true');
+    const modal = ler('components/atendimentos/registrar-desfecho-modal.tsx');
+    for (const tela of [novo, modal]) {
+      expect(tela).toContain('useConsultaDoEncaminhamento({');
+      expect(tela).toContain('<PainelDaConsulta');
+    }
+    // Sem segunda tela: o Novo atendimento não abre mais o modal da lista.
+    expect(novo).not.toContain('<RegistrarDesfechoModal');
+    expect(novo).toContain("registrarDesfecho(novo.id, { resultado: 'ENCAMINHADO', ...consulta.corpo() })");
     expect(novo).toContain("registrarDesfecho(novo.id, { resultado: 'RESOLVIDO_ATO'");
     expect(novo).toContain('concluirAtendimento(novo.id, {})');
-    const modal = ler('components/atendimentos/registrar-desfecho-modal.tsx');
-    expect(modal).toContain('const direto = !!(atendimento.novaConsulta || atendimento.recemRegistrado);');
+    expect(modal).toContain("...(resultado === 'ENCAMINHADO' ? consulta.corpo() : {})");
+  });
+
+  /** Falta de dia, hora ou de quem atende não pode deixar um atendimento pela metade. */
+  it('a consulta é conferida ANTES de o atendimento nascer', () => {
+    const novo = ler('components/atendimentos/novo-atendimento-drawer.tsx');
+    const registrar = novo.slice(novo.indexOf('function registrar()'), novo.indexOf('if (!open) return null;'));
+    expect(registrar.indexOf('consulta.erro()')).toBeGreaterThan(-1);
+    expect(registrar.indexOf('consulta.erro()')).toBeLessThan(registrar.indexOf('criar.mutate()'));
+  });
+});
+
+describe('marcar a consulta: dia e hora, depois quem está na escala', () => {
+  const BASE: ConsultaNova = {
+    dia: '2026-11-30', hora: '15:00', forma: 'SEDE', link: '',
+    pessoas: [{ id: 'u-francisco', nome: 'Dr. Francisco' }], processoId: '',
+  };
+
+  it('dia e hora são obrigatórios — o "em branco = próximo dia útil às 9h" saiu', () => {
+    expect(erroDaConsultaNova({ ...BASE, dia: '' })).toBe('Escolha o dia e a hora da consulta.');
+    expect(erroDaConsultaNova({ ...BASE, hora: '' })).toBe('Escolha o dia e a hora da consulta.');
+    expect(erroDaConsultaNova({ ...BASE, pessoas: [] })).toBe('Escolha quem vai atender a consulta.');
+    expect(erroDaConsultaNova(BASE)).toBeNull();
+  });
+
+  it('por vídeo, o link colado é conferido antes; em branco, cola-se depois', () => {
+    expect(erroDaConsultaNova({ ...BASE, forma: 'VIDEO', link: '' })).toBeNull();
+    expect(erroDaConsultaNova({ ...BASE, forma: 'VIDEO', link: 'meet.google.com/abc-defg-hij' })).toBeNull();
+    expect(erroDaConsultaNova({ ...BASE, forma: 'VIDEO', link: 'http://site-qualquer' })).not.toBeNull();
+    // Na sede ou por telefone o link nem aparece: o que sobrou no campo não barra nada.
+    expect(erroDaConsultaNova({ ...BASE, forma: 'TELEFONE', link: 'http://site-qualquer' })).toBeNull();
+  });
+
+  it('o corpo do encaminhado: hora de Teresina, e processo escolhido vira andamento', () => {
+    expect(corpoDaConsultaNova(BASE)).toEqual({
+      advogadoIds: ['u-francisco'],
+      tipoEncaminhamento: 'CONSULTA_NOVA',
+      // 15:00 em Teresina (o fuso do teste é o do navegador do balcão) = 18:00 UTC.
+      dataConsulta: '2026-11-30T18:00:00.000Z',
+    });
+    expect(corpoDaConsultaNova({ ...BASE, processoId: 'p-1', forma: 'TELEFONE' })).toEqual({
+      advogadoIds: ['u-francisco'],
+      tipoEncaminhamento: 'ANDAMENTO_PROCESSO',
+      processoId: 'p-1',
+      dataConsulta: '2026-11-30T18:00:00.000Z',
+      modalidade: 'TELEFONE',
+    });
+    expect(corpoDaConsultaNova({ ...BASE, forma: 'VIDEO', link: ' meet.google.com/abc-defg-hij ' }))
+      .toMatchObject({ modalidade: 'VIDEO', linkReuniao: 'meet.google.com/abc-defg-hij' });
+  });
+
+  it('"ninguém da escala às 23:20" só quando há escala no dia e ninguém cobre a hora', () => {
+    const escala = [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '17:00' }];
+    expect(ninguemNaHora(escala, '23:20')).toBe(true);
+    expect(ninguemNaHora(escala, '12:30')).toBe(true);
+    expect(ninguemNaHora(escala, '10:00')).toBe(false);
+    // Sem hora escolhida, ou sem escala no dia, a tela diz outra coisa.
+    expect(ninguemNaHora(escala, '')).toBe(false);
+    expect(ninguemNaHora([], '10:00')).toBe(false);
+  });
+
+  /** `escalas` importa de `atendimentos`: a regra não pode vir de lá (ciclo), então as duas ficam presas aqui. */
+  it('a régua do "ninguém" é a mesma do turnoCobre, hora a hora', () => {
+    const escala = [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '17:00' }];
+    for (const h of ['07:59', '08:00', '11:59', '12:00', '12:59', '13:00', '16:59', '17:00', '23:20']) {
+      expect(ninguemNaHora(escala, h)).toBe(!escala.some((p) => turnoCobre(p, h)));
+    }
   });
 });
 

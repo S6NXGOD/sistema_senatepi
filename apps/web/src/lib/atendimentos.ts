@@ -2,6 +2,7 @@ import { api } from './api';
 import { tenant } from '@/tenant.config';
 import { ASSUNTO_LABEL, ASSUNTOS } from './relatorios';
 import { celularParaWhatsApp, linkWhatsApp as linkDoWhatsApp } from './whatsapp';
+import { normalizarLinkReuniao } from './link-reuniao';
 import { V } from './vocabulario';
 
 // ---------------------------------------------------------------------------
@@ -995,32 +996,77 @@ export function agruparEquipe<T extends { role?: string | null }>(pessoas: T[]):
   return { advogados, outros };
 }
 
-/**
- * O dia cujo plantão aparece no encaminhamento: o dia DIGITADO, ou o dia em que
- * a consulta vai cair se ficar em branco (`dataPadrao`, calculado no servidor
- * pela mesma função que grava). Nunca "hoje" por conta própria.
- */
-export function diaDoPlantao(dataConsulta: string, dataPadrao: string | null | undefined): string | null {
-  if (dataConsulta && /^\d{4}-\d{2}-\d{2}/.test(dataConsulta)) return dataConsulta.slice(0, 10);
-  return dataPadrao ?? null;
-}
-
-/** O valor do `datetime-local` já passou? (hora do aparelho, que é a de quem digitou). */
+/** O dia e a hora digitados ("YYYY-MM-DDTHH:MM") já passaram? (hora do aparelho, que é a de quem digitou). */
 export function dataJaPassou(dataConsulta: string, agora: Date = new Date()): boolean {
   if (!dataConsulta) return false;
   const d = new Date(dataConsulta);
   return !Number.isNaN(d.getTime()) && d.getTime() < agora.getTime();
 }
 
+/*
+  A CONSULTA QUE SE MARCA — o que o painel de marcar junta (28/11/2026, 2ª versão).
+
+  O dono, com os prints do outro sistema: "em marcar consulta já não era para
+  aparecer para marcar horário e data, além dos advogados disponíveis na
+  escala?". O painel passou a morar DENTRO do Novo atendimento — e é o mesmo do
+  "Registrar desfecho" da lista (`PainelDaConsulta`): uma regra, duas telas.
+
+  DIA E HORA PASSARAM A SER OBRIGATÓRIOS. Em branco, a consulta caía às 9h do
+  próximo dia útil — e a escala era conferida contra uma hora que ninguém
+  escolheu. Agora quem marca escolhe a hora, e a escala responde por ela. Os dois
+  campos são separados porque o `datetime-local` só devolve valor com os dois
+  preenchidos: escolhido só o dia, a escala do dia não aparecia.
+*/
+export interface ConsultaNova {
+  /** "YYYY-MM-DD", do campo de data. */
+  dia: string;
+  /** "HH:MM", do campo de hora. */
+  hora: string;
+  forma: ModalidadeConsulta;
+  /** O que foi colado no campo do link — só vale por vídeo. */
+  link: string;
+  /** A primeira responde pela consulta; as outras participam. */
+  pessoas: { id: string; nome: string }[];
+  /** Vazio: consulta nova. Um processo: andamento dele. */
+  processoId: string;
+}
+
+/** O que falta para marcar — a frase que a tela mostra, ou nulo. */
+export function erroDaConsultaNova(c: ConsultaNova): string | null {
+  if (!c.dia || !c.hora) return 'Escolha o dia e a hora da consulta.';
+  if (c.pessoas.length === 0) return 'Escolha quem vai atender a consulta.';
+  if (c.forma === 'VIDEO') {
+    const link = normalizarLinkReuniao(c.link);
+    if (link && !link.ok) return link.erro;
+  }
+  return null;
+}
+
 /**
- * A HORA EM QUE A CONSULTA VAI CAIR ("HH:MM") — a digitada, ou as 9h do dia
- * padrão, que é o que o servidor grava quando o campo fica em branco
- * (`inicioPadraoDaConsulta`). É contra esta hora, e não contra a de agora, que
- * o plantão do dia é conferido (`turnoCobre`).
+ * O que vai para `PATCH /atendimentos/:id/desfecho` com `ENCAMINHADO`. Processo
+ * escolhido vira "andamento de processo"; sem ele, consulta nova — o mesmo par
+ * que o select "Tipo de encaminhamento" pedia em dois campos.
  */
-export function horaDaConsulta(dataConsulta: string): string {
-  const m = /T(\d{2}:\d{2})/.exec(dataConsulta ?? '');
-  return m ? m[1] : '09:00';
+export function corpoDaConsultaNova(c: ConsultaNova): Omit<RegistrarDesfechoInput, 'resultado' | 'desfechoObs'> {
+  return {
+    advogadoIds: c.pessoas.map((p) => p.id),
+    tipoEncaminhamento: c.processoId ? 'ANDAMENTO_PROCESSO' : 'CONSULTA_NOVA',
+    ...(c.processoId ? { processoId: c.processoId } : {}),
+    // Hora do aparelho de quem marca — a mesma leitura que o `datetime-local` fazia.
+    dataConsulta: new Date(`${c.dia}T${c.hora}`).toISOString(),
+    // Na sede é o padrão do servidor (local vazio): não precisa ir.
+    ...(c.forma !== 'SEDE' ? { modalidade: c.forma } : {}),
+    ...(c.forma === 'VIDEO' && c.link.trim() ? { linkReuniao: c.link.trim() } : {}),
+  };
+}
+
+/**
+ * A escala escolhida tem gente, mas ninguém na hora marcada? É o "Ninguém na
+ * escala às 23:20" do outro sistema — dito com a saída: outra hora, alguém fora
+ * da escala, ou deixar na fila.
+ */
+export function ninguemNaHora(plantao: { horaInicio: string; horaFim: string }[], hora: string): boolean {
+  return !!hora && plantao.length > 0 && !plantao.some((p) => hora >= p.horaInicio && hora < p.horaFim);
 }
 
 /**
@@ -1141,7 +1187,7 @@ export function efeitoDoDestino(d: DestinoDoNovo): string {
     case 'RESOLVIDO':
       return 'Fica registrado como resolvido no balcão, e o atendimento já sai concluído.';
     case 'CONSULTA':
-      return 'Na tela seguinte você escolhe o dia, a hora e quem atende, com a escala do dia à vista.';
+      return 'A consulta é marcada aqui mesmo: escolha abaixo o dia, a hora e quem atende, pela escala.';
     default:
       return 'Entra na fila da triagem. Resolver ou marcar consulta fica para depois, pela lista.';
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
@@ -19,12 +19,15 @@ import {
   CanalAtendimento, CANAIS, CANAL_LABEL, DESTINOS_DO_NOVO, efeitoDoDestino, rotuloDoRegistrar,
   ASSUNTO_OUTRO_MAX, erroDoAssunto, limparAssuntoOutro,
   MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, contatoDoAtendimentoRemoto, modalidadePeloCanal,
-  type DestinoDoNovo, type ModalidadeAtendimento,
+  type AtendimentoDossie, type DestinoDoNovo, type ModalidadeAtendimento,
 } from '@/lib/atendimentos';
 import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { AvisoCadastroIncompleto } from '@/components/filiados/aviso-cadastro-incompleto';
 import { PuxarDocumentosModal } from '@/components/anexos/puxar-documentos-modal';
-import { RegistrarDesfechoModal, type AtendimentoParaDesfecho } from '@/components/atendimentos/registrar-desfecho-modal';
+import {
+  ConfirmacaoDaConsulta, PainelDaConsulta, useConsultaDoEncaminhamento,
+} from '@/components/atendimentos/painel-da-consulta';
+import { useInvalidarAtendimentoEAgenda } from '@/components/atendimentos/fechar-atendimento-modal';
 import { WhatsAppIcon } from '@/components/whatsapp-icon';
 import { listarAcervo } from '@/lib/anexos';
 import { V } from '@/lib/vocabulario';
@@ -64,18 +67,18 @@ const ICONE_DO_DESTINO: Record<DestinoDoNovo, typeof Inbox> = {
  *
  *  · FICA NA FILA ...... o de sempre, e o padrão (a opção mais leve);
  *  · RESOLVIDO AQUI .... registra, dá o desfecho e conclui, nas rotas de sempre;
- *  · MARCAR CONSULTA ... registra e abre, em seguida, a MESMA tela de encaminhar
- *                         da lista — escala do dia, modalidade, link, choque de
- *                         agenda e confirmação com WhatsApp. Nada foi duplicado.
+ *  · MARCAR CONSULTA ... o dia, a hora e quem atende, AQUI MESMO, pela escala.
  *
- * ENCADEAR, E NÃO JUNTAR NUM FORMULÁRIO SÓ — e por quê. O encaminhamento tem
- * regra de sobra (plantão do dia, link conferido, processo, choque de horário) e
- * já é testado. Copiá-lo para cá criaria uma segunda implementação, livre para
- * divergir. E no celular dois passos curtos rolam menos que um comprido.
+ * A CONSULTA SE MARCA NESTA TELA (28/11/2026, 2ª versão). A primeira abria uma
+ * segunda tela depois de registrar; o dono: "em marcar consulta já não era para
+ * aparecer para marcar horário e data, além dos advogados disponíveis na
+ * escala?". O painel é o MESMO do "Registrar desfecho" da lista
+ * (`PainelDaConsulta`) — juntar não criou uma segunda regra de encaminhar.
  *
- * O custo honesto: o atendimento nasce ANTES de a consulta ser marcada. Se a
- * pessoa desiste no segundo passo, ele fica na fila da triagem — que é
- * exatamente onde deveria estar, e a tela diz isso no botão ("Deixar na fila").
+ * O custo honesto: são duas gravações, o atendimento e depois a consulta. Se a
+ * segunda falhar, o atendimento NÃO se perde: fica na fila da triagem, e a tela
+ * diz exatamente isso. A conferência feita antes (dia, hora, quem, link) deixa
+ * para a segunda só o que é do servidor.
  */
 export function NovoAtendimentoDrawer({
   open, onClose, onCriado, filiadoPre,
@@ -117,33 +120,22 @@ export function NovoAtendimentoDrawer({
   const [destino, setDestino] = useState<DestinoDoNovo>('FILA');
   /** "Resolvido aqui": o que foi dito ou feito no balcão. */
   const [resolucao, setResolucao] = useState('');
-  /** Depois de registrar: a tela de marcar a consulta, ou a de puxar documentos. */
+  /** Depois de registrar: a confirmação da consulta marcada, ou a escolha dos documentos do acervo. */
   const [etapa, setEtapa] = useState<
     | { tipo: 'FORMULARIO' }
-    | { tipo: 'CONSULTA'; atendimento: AtendimentoParaDesfecho }
+    | { tipo: 'CONSULTA_MARCADA'; dossie: AtendimentoDossie; atendimentoId: string }
     | { tipo: 'ACERVO'; atendimentoId: string }
   >({ tipo: 'FORMULARIO' });
-  /** A consulta foi marcada no segundo passo? Decide o que se diz ao sair dele. */
-  const [consultaMarcada, setConsultaMarcada] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setFiliadoId(filiadoPre?.id ?? '');
-      setFiliadoNome(filiadoPre?.nomeCompleto ?? '');
-      setBusca(''); setResultados([]);
-      setCanal('PRESENCIAL'); setDescricao(''); setAssunto(''); setAssuntoOutro('');
-      setModalidade(modalidadePeloCanal('PRESENCIAL')); setModalidadeTocada(false);
-      /*
-        A URGÊNCIA TAMBÉM ZERA (28/11/2026). O componente fica montado na página
-        entre um registro e outro, e só os outros campos voltavam ao padrão: o
-        atendimento seguinte nascia "urgente", com o motivo do anterior, se
-        ninguém reparasse na chave ligada.
-      */
-      setUrgente(false); setUrgenteMotivo('');
-      setDestino('FILA'); setResolucao('');
-      setEtapa({ tipo: 'FORMULARIO' }); setConsultaMarcada(false);
-    }
-  }, [open, filiadoPre]);
+  /**
+   * A LISTA DA BUSCA FECHA AO CLICAR FORA (28/11/2026). Ela só fechava ao escolher
+   * alguém: digitado o nome e não escolhido, ficava aberta por cima de "Por onde
+   * chegou" e de "Presencial ou remoto?" enquanto o resto do formulário era
+   * preenchido — o print do dono mostrava a lista cobrindo a pergunta.
+   */
+  const [listaAberta, setListaAberta] = useState(false);
+  const buscaRef = useRef<HTMLDivElement>(null);
+  /** O "E agora?": escolhida a consulta, a tela rola até ele, e o painel aparece logo abaixo. */
+  const eAgoraRef = useRef<HTMLFieldSetElement>(null);
 
   /**
    * Acervo do filiado — quantos documentos ele já entregou. Consultado assim que
@@ -159,7 +151,7 @@ export function NovoAtendimentoDrawer({
   /**
    * A FICHA DO FILIADO, assim que ele é escolhido — para o aviso de cadastro
    * furado aparecer ANTES de o atendimento ser registrado (21/09/2026). Serve
-   * também ao segundo passo: os telefones dizem por onde o advogado vai ligar.
+   * também à consulta: os telefones dizem por onde o advogado vai chegar.
    */
   const { data: fichaDoFiliado } = useQuery({
     queryKey: ['filiado', filiadoId],
@@ -167,6 +159,64 @@ export function NovoAtendimentoDrawer({
     enabled: open && !!filiadoId,
     staleTime: 60_000,
   });
+
+  /** O painel de marcar — o MESMO do "Registrar desfecho" da lista. */
+  const consulta = useConsultaDoEncaminhamento({
+    ativo: open && destino === 'CONSULTA' && etapa.tipo === 'FORMULARIO',
+    filiadoId: filiadoId || null,
+    telefones: fichaDoFiliado
+      ? { telefonePrincipal: fichaDoFiliado.telefonePrincipal, telefoneSecundario: fichaDoFiliado.telefoneSecundario }
+      : null,
+  });
+  const { reiniciar: reiniciarConsulta, setForma: setFormaDaConsulta } = consulta;
+  const invalidarAtendimentoEAgenda = useInvalidarAtendimentoEAgenda();
+
+  useEffect(() => {
+    if (open) {
+      setFiliadoId(filiadoPre?.id ?? '');
+      setFiliadoNome(filiadoPre?.nomeCompleto ?? '');
+      setBusca(''); setResultados([]); setListaAberta(false);
+      setCanal('PRESENCIAL'); setDescricao(''); setAssunto(''); setAssuntoOutro('');
+      setModalidade(modalidadePeloCanal('PRESENCIAL')); setModalidadeTocada(false);
+      /*
+        A URGÊNCIA TAMBÉM ZERA (28/11/2026). O componente fica montado na página
+        entre um registro e outro, e só os outros campos voltavam ao padrão: o
+        atendimento seguinte nascia "urgente", com o motivo do anterior, se
+        ninguém reparasse na chave ligada.
+      */
+      setUrgente(false); setUrgenteMotivo('');
+      setDestino('FILA'); setResolucao('');
+      setEtapa({ tipo: 'FORMULARIO' });
+      reiniciarConsulta('SEDE');
+    }
+  }, [open, filiadoPre, reiniciarConsulta]);
+
+  /*
+    A FORMA DA CONSULTA SEGUE O "PRESENCIAL OU REMOTO?" lá de cima: presencial é
+    na sede, e remoto abre por telefone — o remoto que não depende de link. Vídeo
+    fica a um toque, no painel. Uma pergunta só, feita uma vez.
+  */
+  useEffect(() => {
+    setFormaDaConsulta((f) => (modalidade === 'PRESENCIAL' ? 'SEDE' : f === 'SEDE' ? 'TELEFONE' : f));
+  }, [modalidade, setFormaDaConsulta]);
+
+  useEffect(() => {
+    if (destino === 'CONSULTA') eAgoraRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [destino]);
+
+  useEffect(() => {
+    if (!listaAberta) return;
+    const fora = (e: PointerEvent) => {
+      if (!buscaRef.current?.contains(e.target as Node)) setListaAberta(false);
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setListaAberta(false); };
+    document.addEventListener('pointerdown', fora);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('pointerdown', fora);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [listaAberta]);
 
   useEffect(() => {
     const termo = busca.trim();
@@ -185,7 +235,7 @@ export function NovoAtendimentoDrawer({
   }
 
   const criar = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<{ novo: any; dossie: AtendimentoDossie | null; falha: string | null }> => {
       const novo = await criarAtendimento({
         filiadoId,
         canal,
@@ -199,44 +249,44 @@ export function NovoAtendimentoDrawer({
         urgenteMotivo: urgente ? urgenteMotivo.trim() || undefined : undefined,
       });
       /*
-        RESOLVIDO AQUI = as duas rotas de sempre, em sequência: o desfecho e a
-        conclusão. Se a segunda parte falhar, o registro NÃO se perde — ele
-        fica na fila, e a tela diz exatamente isso em vez de um erro genérico.
+        RESOLVIDO AQUI e MARCAR CONSULTA = as rotas de sempre, em sequência. Se a
+        segunda parte falhar, o registro NÃO se perde — ele fica na fila, e a
+        tela diz exatamente isso em vez de um erro genérico.
       */
       if (destino === 'RESOLVIDO') {
         try {
           await registrarDesfecho(novo.id, { resultado: 'RESOLVIDO_ATO', desfechoObs: resolucao.trim() || undefined });
           await concluirAtendimento(novo.id, {});
         } catch (e) {
-          return { novo, falhaAoConcluir: mensagemDaFalha(e, 'Não foi possível concluir agora.') };
+          return { novo, dossie: null, falha: mensagemDaFalha(e, 'Não foi possível concluir agora.') };
         }
       }
-      return { novo, falhaAoConcluir: null as string | null };
+      if (destino === 'CONSULTA') {
+        try {
+          const dossie = await registrarDesfecho(novo.id, { resultado: 'ENCAMINHADO', ...consulta.corpo() });
+          return { novo, dossie, falha: null };
+        } catch (e) {
+          return { novo, dossie: null, falha: mensagemDaFalha(e, 'Não foi possível marcar a consulta agora.') };
+        }
+      }
+      return { novo, dossie: null, falha: null };
     },
-    onSuccess: ({ novo, falhaAoConcluir }) => {
+    onSuccess: ({ novo, dossie, falha }) => {
       onCriado();
-      if (destino === 'CONSULTA' && novo?.id) {
-        setEtapa({
-          tipo: 'CONSULTA',
-          atendimento: {
-            id: novo.id,
-            numero: novo.numero,
-            descricao: novo.descricao ?? descricao.trim(),
-            assunto: novo.assunto ?? null,
-            assuntoOutro: novo.assuntoOutro ?? null,
-            filiado: { id: filiadoId, nomeCompleto: filiadoNome },
-            // A consulta nasce com a forma escolhida aqui (remoto abre em telefone).
-            modalidade: novo.modalidade ?? modalidade,
-            recemRegistrado: true,
-            telefones: fichaDoFiliado
-              ? { telefonePrincipal: fichaDoFiliado.telefonePrincipal, telefoneSecundario: fichaDoFiliado.telefoneSecundario }
-              : null,
-          },
-        });
+      if (destino === 'CONSULTA') {
+        if (dossie && novo?.id) {
+          // A consulta nasceu na agenda de alguém: as chaves da agenda vão junto.
+          invalidarAtendimentoEAgenda(novo.id);
+          setEtapa({ tipo: 'CONSULTA_MARCADA', dossie, atendimentoId: novo.id });
+          return;
+        }
+        toast.error(`O atendimento foi registrado, mas a consulta não foi marcada: ${falha} Ele ficou na fila da triagem — dá para marcar pela lista.`);
+        if (novo?.id) terminar(novo.id);
+        else onClose();
         return;
       }
-      if (falhaAoConcluir) {
-        toast.error(`O atendimento foi registrado, mas não deu para concluir: ${falhaAoConcluir} Ele ficou na fila da triagem.`);
+      if (falha) {
+        toast.error(`O atendimento foi registrado, mas não deu para concluir: ${falha} Ele ficou na fila da triagem.`);
         onClose();
         return;
       }
@@ -268,6 +318,12 @@ export function NovoAtendimentoDrawer({
     if (urgente && !urgenteMotivo.trim()) {
       return toast.error('Diga por que é urgente — sem motivo, a marca não pode ser revista depois.');
     }
+    // A consulta é conferida ANTES de o atendimento nascer: falta de dia, hora
+    // ou de quem atende não pode deixar um atendimento pela metade.
+    if (destino === 'CONSULTA') {
+      const erroDaConsulta = consulta.erro();
+      if (erroDaConsulta) return toast.error(erroDaConsulta);
+    }
     criar.mutate();
   }
 
@@ -287,21 +343,32 @@ export function NovoAtendimentoDrawer({
     );
   }
 
-  // Segundo passo do "Marcar consulta": a mesma tela de encaminhar da lista.
-  if (etapa.tipo === 'CONSULTA') {
-    const at = etapa.atendimento;
+  // Consulta marcada: o que o SERVIDOR gravou, o WhatsApp para o filiado e o "Ver na agenda".
+  if (etapa.tipo === 'CONSULTA_MARCADA') {
+    const sair = () => terminar(etapa.atendimentoId);
     return (
-      <RegistrarDesfechoModal
-        open
-        atendimento={at}
-        onRegistrado={() => { setConsultaMarcada(true); onCriado(); }}
-        onClose={() => {
-          if (!consultaMarcada) {
-            toast.info('O atendimento ficou na fila da triagem. A consulta pode ser marcada depois, pela lista.');
-          }
-          terminar(at.id);
-        }}
-      />
+      <div className="fixed inset-0 z-50 flex animate-overlay-entrar items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={sair}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="consulta-marcada-titulo"
+          className="flex max-h-[92vh] w-full max-w-lg animate-dialogo-entrar flex-col overflow-hidden rounded-t-2xl bg-card shadow-xl sm:rounded-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2 border-b py-3 pl-5 pr-2">
+            <h3 id="consulta-marcada-titulo" className="text-lg font-bold">Consulta marcada</h3>
+            <button
+              type="button"
+              onClick={sair}
+              aria-label="Fechar"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <ConfirmacaoDaConsulta dossie={etapa.dossie} onFechar={sair} />
+        </div>
+      </div>
     );
   }
 
@@ -312,7 +379,7 @@ export function NovoAtendimentoDrawer({
           role="dialog"
           aria-modal="true"
           aria-labelledby="novo-atendimento-titulo"
-          className="flex max-h-[92vh] w-full max-w-md animate-dialogo-entrar flex-col overflow-hidden rounded-t-2xl bg-card shadow-xl sm:rounded-2xl"
+          className="flex max-h-[92vh] w-full max-w-lg animate-dialogo-entrar flex-col overflow-hidden rounded-t-2xl bg-card shadow-xl sm:rounded-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-2 border-b py-4 pl-5 pr-2">
@@ -367,10 +434,10 @@ export function NovoAtendimentoDrawer({
                   )}
                 </div>
               ) : (
-                <div className="relative">
+                <div className="relative" ref={buscaRef}>
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input className="pl-9" placeholder={`Selecionar ${V.filiado} (nome ou CPF)…`} value={busca} onChange={(e) => setBusca(e.target.value)} />
+                    <Input className="pl-9" placeholder={`Selecionar ${V.filiado} (nome ou CPF)…`} value={busca} onChange={(e) => { setBusca(e.target.value); setListaAberta(true); }} onFocus={() => setListaAberta(true)} onClick={() => setListaAberta(true)} />
                     {buscando && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />}
                   </div>
                   {/*
@@ -380,7 +447,7 @@ export function NovoAtendimentoDrawer({
                     na lista. Ver o porquê de não ser "duplicata" em
                     `distinguir-filiado`.
                   */}
-                  {resultados.length > 0 && (() => {
+                  {listaAberta && resultados.length > 0 && (() => {
                     const repetidos = nomesRepetidos(resultados);
                     const aviso = avisoDeNomeRepetido(resultados);
                     return (
@@ -396,7 +463,7 @@ export function NovoAtendimentoDrawer({
                             const apoio = comoDistinguir(f, repetidos.has(nomeComparavel(f.nome)));
                             return (
                               <li key={f.id}>
-                                <button type="button" onClick={() => { setFiliadoId(f.id); setFiliadoNome(f.nome); setBusca(''); setResultados([]); }} className="flex min-h-11 w-full flex-col items-start px-3 py-2 text-left text-sm hover:bg-muted">
+                                <button type="button" onClick={() => { setFiliadoId(f.id); setFiliadoNome(f.nome); setBusca(''); setResultados([]); setListaAberta(false); }} className="flex min-h-11 w-full flex-col items-start px-3 py-2 text-left text-sm hover:bg-muted">
                                   <span className="font-medium">{f.nome}</span>
                                   {apoio && <span className="text-xs text-muted-foreground">{apoio}</span>}
                                 </button>
@@ -594,7 +661,7 @@ export function NovoAtendimentoDrawer({
               rodapé muda de nome junto, para nunca prometer uma coisa e fazer
               outra.
             */}
-            <fieldset className="space-y-2">
+            <fieldset className="scroll-mt-2 space-y-2" ref={eAgoraRef}>
               <legend className="mb-1.5 text-sm font-medium">E agora?</legend>
               <div className="grid grid-cols-3 gap-2">
                 {DESTINOS_DO_NOVO.map(({ valor, rotulo }) => {
@@ -635,6 +702,23 @@ export function NovoAtendimentoDrawer({
                 </div>
               )}
             </fieldset>
+
+            {/*
+              MARCAR CONSULTA, AQUI MESMO — o painel do "Registrar desfecho", sem
+              segunda tela. A forma vem do "Presencial ou remoto?" lá de cima:
+              presencial é na sede (sem pergunta); remoto pergunta só telefone ou
+              vídeo. Ninguém da escala na hora: "Deixar na fila" volta a opção.
+            */}
+            {destino === 'CONSULTA' && (
+              <section aria-label="Marcar a consulta" className="rounded-xl border bg-muted/30 p-3.5">
+                <PainelDaConsulta
+                  c={consulta}
+                  idBase="novo-atendimento-consulta"
+                  formas={modalidade === 'REMOTA' ? ['TELEFONE', 'VIDEO'] : []}
+                  aoDeixarNaFila={() => setDestino('FILA')}
+                />
+              </section>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 border-t bg-muted/30 p-4">

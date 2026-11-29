@@ -4,7 +4,7 @@ import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
 import {
   agruparEquipe, assuntoMudou, comQuem, confirmacaoDoEncaminhamento, consultasDoAtendimento, corpoDoAssunto,
-  dataJaPassou, deQuem, diaBR, diaDoPlantao, erroDoAssunto, faltaConcluir, filtroDaUrl, fraseDoEncaminhamento,
+  dataJaPassou, deQuem, diaBR, erroDoAssunto, faltaConcluir, filtroDaUrl, fraseDoEncaminhamento,
   horaBR, linkWhatsApp, mensagemDaConsulta, mensagemSaudacao, modalidadeDoLocal, modalidadeRemota,
   rotuloDoAssunto, rotuloDoDia, rotuloDoEncaminhamento, urlTemFiltro, ESTADO_ENCAMINHAMENTO,
   CATEGORIAS_CANCELAMENTO_ATENDIMENTO, DESFECHO_COR, LOCAL_DA_MODALIDADE, STATUS_COR,
@@ -73,12 +73,6 @@ describe('datas no fuso de Teresina', () => {
   it('dia puro nunca anda para trás', () => {
     expect(rotuloDoDia('2026-09-15')).toBe('ter, 15/09');
     expect(rotuloDoDia('lixo')).toBe('lixo');
-  });
-
-  it('o plantão mostrado é o do dia digitado, ou o dia padrão do servidor — nunca "hoje" por conta própria', () => {
-    expect(diaDoPlantao('2026-09-17T10:00', '2026-09-15')).toBe('2026-09-17');
-    expect(diaDoPlantao('', '2026-09-15')).toBe('2026-09-15');
-    expect(diaDoPlantao('', null)).toBeNull();
   });
 
   it('aviso de data no passado', () => {
@@ -253,14 +247,16 @@ describe('estrutura: o encaminhamento não depende do módulo de escalas', () =>
     `/escalas`, a recusa aparecia como "ninguém de plantão" e o dropdown vazio.
     Se alguém voltar a importar as leituras de escalas no modal, isto reprova.
   */
-  const modal = readFileSync(
-    join(__dirname, '..', 'components', 'atendimentos', 'registrar-desfecho-modal.tsx'),
-    'utf8',
-  );
+  // Desde 28/11/2026 a escala e a equipe são lidas pelo painel de marcar, que o
+  // modal e o Novo atendimento compartilham — a regra vale para os três arquivos.
+  const ler = (arquivo: string) => readFileSync(join(__dirname, '..', 'components', 'atendimentos', arquivo), 'utf8');
+  const IMPORTA_ESCALAS = /import\s*\{[^}]*\b(listarPlantao|listarAdvogadosEscala|listarAdvogados)\b[^}]*\}\s*from\s*'@\/lib\/escalas'/;
 
   it('plantão e equipe vêm da rota de atendimentos', () => {
-    expect(modal).toContain('opcoesDeEncaminhamento(');
-    expect(modal).not.toMatch(/import\s*\{[^}]*\b(listarPlantao|listarAdvogadosEscala|listarAdvogados)\b[^}]*\}\s*from\s*'@\/lib\/escalas'/);
+    expect(ler('painel-da-consulta.tsx')).toContain('opcoesDeEncaminhamento(');
+    for (const arquivo of ['painel-da-consulta.tsx', 'registrar-desfecho-modal.tsx', 'novo-atendimento-drawer.tsx']) {
+      expect(ler(arquivo)).not.toMatch(IMPORTA_ESCALAS);
+    }
   });
 });
 
