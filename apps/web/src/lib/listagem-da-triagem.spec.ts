@@ -180,11 +180,16 @@ describe('o que acrescenta abaixo da data da triagem', () => {
     });
   });
 
-  /** A consulta é OUTRO dia: a data de cima não a contém. */
-  it('com consulta marcada, a data dela acrescenta mesmo sem espera', () => {
+  /**
+   * A DATA DA CONSULTA MUDOU DE COLUNA (29/11/2026). Ela acrescentava aqui,
+   * sozinha; agora mora na situação, ao lado de quem atende e com a foto
+   * ("Consulta marcada · Dra. Ana · seg, 30/11 às 15:00"). Repetida aqui, seria
+   * o mesmo dia escrito duas vezes na mesma linha.
+   */
+  it('com consulta marcada, nada embaixo da data da triagem: a data dela está na situação', () => {
     expect(
       estadoDoTempoNaListagem({ tipo: 'CONSULTA', quando: '2026-09-24T14:30:00.000Z' }, 0),
-    ).toEqual({ tipo: 'CONSULTA', quando: '2026-09-24T14:30:00.000Z' });
+    ).toEqual({ tipo: 'NADA' });
   });
 
   /**

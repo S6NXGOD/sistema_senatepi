@@ -1,7 +1,7 @@
 'use client';
 
 import { cn } from '@/lib/utils';
-import { corDasIniciais, iniciaisDe } from '@/lib/iniciais';
+import { corDasIniciais, iniciaisDe, primeiroNomeCurto } from '@/lib/iniciais';
 import { tenant } from '@/tenant.config';
 
 /**
@@ -119,21 +119,10 @@ export function EquipeAvatares({
       )}
       {mostrarNome && (
         <span className="min-w-0 truncate text-xs text-muted-foreground" title={principal.nome}>
+          {/* A regra do nome curto mora em `lib/iniciais.ts`: a mesma da lista da triagem. */}
           {primeiroNomeCurto(principal.nome)}
         </span>
       )}
     </span>
   );
-}
-
-/**
- * "Dra. Shérad Araújo" -> "Dra. Shérad".
- *
- * O tratamento FICA: numa lista de advogados é assim que a casa se refere às
- * pessoas, e cortá-lo deixaria o nome estranho para ganhar cinco pixels.
- */
-function primeiroNomeCurto(nome: string): string {
-  const partes = nome.trim().split(/\s+/);
-  if (/^(dra?\.?|sr[a]?\.?)$/i.test(partes[0] ?? '')) return partes.slice(0, 2).join(' ');
-  return partes[0] ?? nome;
 }

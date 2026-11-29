@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { senatepi } from '@/tenant/tenants/senatepi';
 import { sindserm } from '@/tenant/tenants/sindserm';
-import { QUANTIDADE_DE_TONS, corDasIniciais, hexParaRgb, iniciaisDe, indiceDaCor } from './iniciais';
+import { QUANTIDADE_DE_TONS, corDasIniciais, hexParaRgb, iniciaisDe, indiceDaCor, primeiroNomeCurto } from './iniciais';
 import { corDaInstalacao } from './pdf-graficos';
 
 /**
@@ -64,6 +64,39 @@ describe('as iniciais e a cor da pessoa', () => {
     expect(AVATAR).toContain("from '@/lib/iniciais'");
     expect(AVATAR).toContain('corDasIniciais(nome, tenant.paleta).classe');
     expect(AVATAR).not.toMatch(/function iniciaisDe\(/);
+    expect(AVATAR).not.toMatch(/function primeiroNomeCurto\(/);
+  });
+});
+
+/**
+ * O NOME CURTO AO LADO DO ROSTO — 29/11/2026.
+ *
+ * A lista da triagem cortava o nome por outra regra, que devolvia "Dra." para
+ * a Dra. Shérad. Desde que a linha mostra quem atendeu ao lado de quem fez a
+ * triagem, as duas pessoas passam pela mesma função.
+ */
+describe('o nome curto', () => {
+  it('o tratamento fica', () => {
+    expect(primeiroNomeCurto('Dra. Shérad Araújo')).toBe('Dra. Shérad');
+    expect(primeiroNomeCurto('Dr. Matheus')).toBe('Dr. Matheus');
+    expect(primeiroNomeCurto('Sra. Conceição Lima')).toBe('Sra. Conceição');
+  });
+
+  it('o resto é o primeiro nome', () => {
+    expect(primeiroNomeCurto('Ivo Ramos')).toBe('Ivo');
+    expect(primeiroNomeCurto('  ana   paula souza ')).toBe('ana');
+  });
+
+  /** A base grava muita coisa em caixa alta, e a tela não precisa gritar. */
+  it('a caixa alta sai; o resto da grafia fica', () => {
+    expect(primeiroNomeCurto('JULIAN HELTON')).toBe('Julian');
+    expect(primeiroNomeCurto('DRA. SHÉRAD ARAÚJO')).toBe('Dra. Shérad');
+    expect(primeiroNomeCurto('McDonald Silva')).toBe('McDonald');
+  });
+
+  it('borda: vazio e só o tratamento', () => {
+    expect(primeiroNomeCurto('')).toBe('');
+    expect(primeiroNomeCurto('Dra.')).toBe('Dra.');
   });
 });
 

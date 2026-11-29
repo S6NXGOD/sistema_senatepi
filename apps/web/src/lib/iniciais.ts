@@ -29,6 +29,32 @@ export function iniciaisDe(nome: string): string {
 }
 
 /**
+ * O NOME CURTO AO LADO DO ROSTO — "Dra. Shérad Araújo" → "Dra. Shérad",
+ * "Ivo Ramos" → "Ivo", "JULIAN HELTON" → "Julian".
+ *
+ * O TRATAMENTO FICA: numa lista de advogados é assim que a casa se refere às
+ * pessoas, e cortá-lo deixaria o nome estranho para ganhar cinco pixels. A
+ * CAIXA ALTA SAI: a tela não precisa gritar o nome de ninguém.
+ *
+ * Morava escondida em `avatar-pessoa.tsx`, e a lista da triagem cortava o nome
+ * com outra regra (`soOPrimeiroNome`, que devolve "Dra." para a Dra. Shérad).
+ * Desde 29/11/2026 a mesma linha mostra duas pessoas — quem registrou a
+ * triagem e quem atendeu —, e as duas têm de ser cortadas do mesmo jeito.
+ */
+export function primeiroNomeCurto(nome: string): string {
+  const partes = (nome || '').trim().split(/\s+/).filter(Boolean);
+  if (!partes.length) return (nome || '').trim();
+  const comTratamento = partes.length > 1 && /^(dra?\.?|sr[a]?\.?)$/i.test(partes[0]);
+  return partes.slice(0, comTratamento ? 2 : 1).map(semGritar).join(' ');
+}
+
+/** Só a palavra inteira em caixa alta desce: "Shérad" e "McDonald" ficam como estão. */
+function semGritar(palavra: string): string {
+  if (palavra.length < 2 || palavra !== palavra.toUpperCase() || palavra === palavra.toLowerCase()) return palavra;
+  return palavra.charAt(0) + palavra.slice(1).toLowerCase();
+}
+
+/**
  * Os sete tons, em ordem fixa: a classe da tela e o RGB do papel lado a lado.
  * O primeiro é a cor da casa (200 de fundo, 900 de texto), lida da paleta;
  * os outros são os valores do Tailwind 3 (tom 200 e tom 900).

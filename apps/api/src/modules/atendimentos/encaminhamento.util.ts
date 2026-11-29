@@ -29,6 +29,18 @@ export type EstadoEncaminhamento =
   | 'ATENDIDA'
   | 'CANCELADA';
 
+/**
+ * Uma pessoa da consulta. A foto vem só quando a leitura a pediu (`avatarKey`
+ * junto de `avatarUrl`: o interceptor global só resolve quem carrega a chave).
+ */
+export interface PessoaDoEncaminhamento {
+  id: string;
+  nome: string;
+  nomeExibicao: string | null;
+  avatarUrl?: string | null;
+  avatarKey?: string | null;
+}
+
 /** O que a regra precisa de cada consulta — ver `SELECT_CONSULTA_DO_ENCAMINHAMENTO`. */
 export interface ConsultaDoEncaminhamento {
   id: string;
@@ -43,14 +55,22 @@ export interface ConsultaDoEncaminhamento {
   remarcacoes?: number | null;
   /** A data da primeira marcação, travada na primeira remarcação. */
   dataOriginal?: Date | null;
-  responsavel: { id: string; nome: string; nomeExibicao: string | null } | null;
+  responsavel: PessoaDoEncaminhamento | null;
+  /*
+    QUEM FECHOU A CONSULTA, E QUANDO (29/11/2026). Opcionais: só a lista e o
+    detalhe pedem as colunas; o painel e o fechamento leem sem elas.
+  */
+  concluidoEm?: Date | null;
+  concluidoPorUsuario?: PessoaDoEncaminhamento | null;
+  canceladoEm?: Date | null;
+  canceladoPorUsuario?: PessoaDoEncaminhamento | null;
 }
 
 export interface SituacaoDoEncaminhamento {
   estado: EstadoEncaminhamento;
   compromissoId: string;
   inicio: Date;
-  responsavel: { id: string; nome: string; nomeExibicao: string | null } | null;
+  responsavel: PessoaDoEncaminhamento | null;
   linkReuniao: string | null;
   local: string | null;
   /**
@@ -61,6 +81,17 @@ export interface SituacaoDoEncaminhamento {
    */
   remarcacoes: number;
   dataOriginal: Date | null;
+  /**
+   * QUEM ATENDEU OU CANCELOU, E QUANDO (29/11/2026) — "é interessante mostrar
+   * quem fez e com a fotinha. E que horas que fez e quando", o dono, sobre a
+   * lista da triagem. Só o carimbo do fato que o estado anuncia: conclusão na
+   * ATENDIDA, cancelamento na CANCELADA. Ausentes quando a leitura não pediu as
+   * colunas.
+   */
+  concluidoEm?: Date | null;
+  concluidoPor?: PessoaDoEncaminhamento | null;
+  canceladoEm?: Date | null;
+  canceladoPor?: PessoaDoEncaminhamento | null;
 }
 
 /**
@@ -144,23 +175,57 @@ export function situacaoDoEncaminhamento(
 
   const ordenadas = [...proprias].sort(maisRecentePrimeiro);
   const escolhida = ordenadas.find((c) => c.status !== 'CANCELADO') ?? ordenadas[0];
+  const estado = estadoDe(escolhida, agora);
 
   return {
-    estado: estadoDe(escolhida, agora),
+    estado,
     compromissoId: escolhida.id,
     inicio: new Date(escolhida.inicio),
-    responsavel: escolhida.responsavel
-      ? {
-          id: escolhida.responsavel.id,
-          nome: escolhida.responsavel.nome,
-          nomeExibicao: escolhida.responsavel.nomeExibicao ?? null,
-        }
-      : null,
+    responsavel: pessoaDoEncaminhamento(escolhida.responsavel),
     linkReuniao: escolhida.linkReuniao ?? null,
     local: escolhida.local ?? null,
     remarcacoes: escolhida.remarcacoes ?? 0,
     dataOriginal: escolhida.dataOriginal ? new Date(escolhida.dataOriginal) : null,
+    ...carimboDoFato(escolhida, estado),
   };
+}
+
+/**
+ * A pessoa, só com o que a tela usa. A foto passa adiante SÓ se a leitura a
+ * trouxe — e com a chave, senão o interceptor não a resolve e o rosto sai vazio.
+ */
+function pessoaDoEncaminhamento(p: PessoaDoEncaminhamento | null | undefined): PessoaDoEncaminhamento | null {
+  if (!p) return null;
+  return {
+    id: p.id,
+    nome: p.nome,
+    nomeExibicao: p.nomeExibicao ?? null,
+    ...(p.avatarUrl !== undefined ? { avatarUrl: p.avatarUrl } : {}),
+    ...(p.avatarKey !== undefined ? { avatarKey: p.avatarKey } : {}),
+  };
+}
+
+/**
+ * O CARIMBO VAI JUNTO DO ESTADO QUE ELE EXPLICA. Conclusão só na ATENDIDA,
+ * cancelamento só na CANCELADA: os caminhos de desfazer e reabrir limpam as
+ * colunas hoje, mas a tela não pode depender disso para não dizer "atendida
+ * às 16:45" de uma consulta que voltou a ser marcada. Sem as colunas na
+ * leitura (painel, fechamento), não acrescenta nada.
+ */
+function carimboDoFato(c: ConsultaDoEncaminhamento, estado: EstadoEncaminhamento) {
+  if (estado === 'ATENDIDA' && c.concluidoEm !== undefined) {
+    return {
+      concluidoEm: c.concluidoEm ? new Date(c.concluidoEm) : null,
+      concluidoPor: pessoaDoEncaminhamento(c.concluidoPorUsuario),
+    };
+  }
+  if (estado === 'CANCELADA' && c.canceladoEm !== undefined) {
+    return {
+      canceladoEm: c.canceladoEm ? new Date(c.canceladoEm) : null,
+      canceladoPor: pessoaDoEncaminhamento(c.canceladoPorUsuario),
+    };
+  }
+  return {};
 }
 
 // ---------------------------------------------------------------------------

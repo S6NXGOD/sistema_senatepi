@@ -614,6 +614,83 @@ describe('listar e detalhe — o encaminhamento derivado na leitura', () => {
   });
 
   /*
+    QUEM FEZ E QUANDO, NA LISTA (29/11/2026). "Em consulta marcada ou consulta
+    atendida até outras modalidades, é interessante mostrar quem fez e com a
+    fotinha. E que horas que fez e quando." Os carimbos existiam; a lista não
+    os pedia ao banco.
+  */
+  describe('listar — quem fez e quando', () => {
+    const ANA_COM_FOTO = { id: 'u-ana', nome: 'Ana Souza', nomeExibicao: 'Dra. Ana', avatarUrl: null, avatarKey: 'avatares/u-ana.jpg' };
+    const IVO_COM_FOTO = { id: 'u-ivo', nome: 'Ivo Ramos', nomeExibicao: null, avatarUrl: null, avatarKey: 'avatares/u-ivo.jpg' };
+
+    /** O select que a lista manda ao banco — capturado do mock. */
+    async function selectDaLista() {
+      const m = montar({ lista: [] });
+      const prisma = (m.svc as any).prisma;
+      let args: any;
+      const original = prisma.atendimento.findMany;
+      prisma.atendimento.findMany = async (a: any) => { args = a; return original(a); };
+      await m.svc.listar({});
+      return args.select;
+    }
+
+    it('pede ao banco quem fechou o atendimento e a consulta, com a CHAVE da foto', async () => {
+      const select = await selectDaLista();
+      expect(select).toMatchObject({ concluidoEm: true, canceladoEm: true });
+      // `avatarKey` junto: o interceptor global só resolve quem carrega a chave.
+      for (const rel of [select.concluidoPorUsuario, select.canceladoPorUsuario]) {
+        expect(rel.select).toMatchObject({ id: true, nome: true, nomeExibicao: true, avatarUrl: true, avatarKey: true });
+      }
+      const consulta = select.compromissos.select;
+      expect(consulta).toMatchObject({ concluidoEm: true, canceladoEm: true });
+      for (const rel of [consulta.responsavel, consulta.concluidoPorUsuario, consulta.canceladoPorUsuario]) {
+        expect(rel.select).toMatchObject({ avatarUrl: true, avatarKey: true });
+      }
+    });
+
+    it('a resposta dá a PESSOA no lugar do id, com o nome do detalhe', async () => {
+      const r = await montar({
+        lista: [
+          {
+            id: 'a-5', numero: 5, status: 'CANCELADO', desfecho: null, compromissos: [],
+            canceladoEm: new Date('2026-11-27T19:45:00Z'), canceladoPorUsuario: IVO_COM_FOTO,
+            concluidoEm: null, concluidoPorUsuario: null,
+          },
+        ],
+      }).svc.listar({});
+      expect(r.items[0]).toMatchObject({
+        canceladoEm: new Date('2026-11-27T19:45:00Z'), canceladoPor: IVO_COM_FOTO, concluidoPor: null,
+      });
+      expect(r.items[0]).not.toHaveProperty('canceladoPorUsuario');
+      expect(r.items[0]).not.toHaveProperty('concluidoPorUsuario');
+    });
+
+    it('a consulta atendida diz quem a registrou e quando, com a foto de quem atende', async () => {
+      const r = await montar({
+        lista: [
+          {
+            id: 'a-6', numero: 6, status: 'CONCLUIDO', desfecho: 'ENCAMINHADO',
+            compromissos: [{
+              ...CONSULTA_ATENDIDA,
+              responsavel: ANA_COM_FOTO,
+              concluidoEm: new Date('2026-09-14T13:50:00Z'), concluidoPorUsuario: ANA_COM_FOTO,
+              canceladoEm: null, canceladoPorUsuario: null,
+            }],
+          },
+        ],
+      }).svc.listar({});
+      expect(r.items[0].encaminhamento).toMatchObject({
+        estado: 'ATENDIDA',
+        responsavel: ANA_COM_FOTO,
+        concluidoEm: new Date('2026-09-14T13:50:00Z'),
+        concluidoPor: ANA_COM_FOTO,
+      });
+      // O cancelamento não é o fato desta consulta: não viaja.
+      expect(r.items[0].encaminhamento).not.toHaveProperty('canceladoEm');
+    });
+  });
+
+  /*
     O FILTRO POR FILA (15/09/2026, E3). "Agora" é ter 15/09, 11:00. O #13 tem
     a consulta de ontem sem registro (um dia útil: ainda com o advogado); o #9
     tem a consulta registrada e o atendimento aberto; o #2 não tem desfecho.

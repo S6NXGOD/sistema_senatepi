@@ -35,7 +35,8 @@ export interface Encaminhamento {
   estado: EstadoEncaminhamento;
   compromissoId: string;
   inicio: string;
-  responsavel: { id: string; nome: string; nomeExibicao?: string | null } | null;
+  /** Quem atende. A foto vem da API de 29/11/2026 em diante; antes, iniciais. */
+  responsavel: PessoaResumo | null;
   linkReuniao: string | null;
   local: string | null;
   /**
@@ -45,6 +46,15 @@ export interface Encaminhamento {
    */
   remarcacoes?: number;
   dataOriginal?: string | null;
+  /**
+   * QUEM ATENDEU OU CANCELOU, E QUANDO (29/11/2026). Só vem o carimbo do fato
+   * que o estado anuncia — conclusão na ATENDIDA, cancelamento na CANCELADA —
+   * e só da API nova: ausente, a lista não desenha a linha de quem fez.
+   */
+  concluidoEm?: string | null;
+  concluidoPor?: PessoaResumo | null;
+  canceladoEm?: string | null;
+  canceladoPor?: PessoaResumo | null;
 }
 
 /**
@@ -143,6 +153,15 @@ export interface AtendimentoLista {
    * lista simplesmente não mostra o clipe (em vez de escrever "0").
    */
   _count?: { anexos: number };
+  /*
+    QUEM FECHOU, E QUANDO (29/11/2026) — com a foto, como o atendente.
+    Opcionais pela janela de troca; nulos nos fechados antes de 14/09/2026,
+    quando as colunas não existiam (sem backfill: não se inventa autor).
+  */
+  concluidoEm?: string | null;
+  concluidoPor?: PessoaResumo | null;
+  canceladoEm?: string | null;
+  canceladoPor?: PessoaResumo | null;
 }
 
 export interface PaginaAtendimentos {
@@ -492,19 +511,22 @@ export function tempoDoAtendimento(a: {
  *  · fechado ................... nada. A data do registro é a resposta inteira.
  *  · registrado hoje ........... nada. "hoje" é a data de cima em outra língua.
  *  · esperando a triagem ....... "há N dias", porque o tempo já corre.
- *  · aguardando a consulta ..... a data da CONSULTA, que é outro dia.
+ *  · aguardando a consulta ..... nada AQUI, desde 29/11/2026. A data da
+ *                                consulta saiu desta coluna e foi para a da
+ *                                situação, ao lado de quem atende, com a foto
+ *                                ("Consulta marcada · Dra. Ana · seg, 30/11 às
+ *                                15:00") — ver `quemFezASituacao`. Nas duas
+ *                                colunas, seria o mesmo dia escrito duas vezes.
  *
  * Recebe `dias` pronto (de `diasDeAtraso`) para não ler o relógio: assim a
  * regra é pura e o teste não depende do dia em que roda.
  */
 export type EstadoDoTempo =
   | { tipo: 'NADA' }
-  | { tipo: 'CONSULTA'; quando: string }
   | { tipo: 'ESPERA'; desde: string; dias: number; desdeA?: 'CONSULTA' };
 
 export function estadoDoTempoNaListagem(t: TempoDoAtendimento, dias: number): EstadoDoTempo {
-  if (t.tipo === 'DATA') return { tipo: 'NADA' };
-  if (t.tipo === 'CONSULTA') return { tipo: 'CONSULTA', quando: t.quando };
+  if (t.tipo === 'DATA' || t.tipo === 'CONSULTA') return { tipo: 'NADA' };
   if (dias <= 0) return { tipo: 'NADA' };
   return { tipo: 'ESPERA', desde: t.desde, dias, ...(t.desdeA ? { desdeA: t.desdeA } : {}) };
 }
@@ -911,18 +933,144 @@ export function fraseDoEncaminhamento(e: Encaminhamento, statusAtendimento: Stat
       return quem ? `Em consulta ${comQuem(quem)} agora` : 'Em consulta agora';
     case 'FICOU_PARA_TRAS':
       return `A consulta de ${rotuloDoDia(diaBR(e.inicio))}${com} ficou para trás: ninguém marcou como atendida`;
-    case 'ATENDIDA':
-      return `Consulta atendida${quem ? ` por ${quem}` : ''}` +
-        (statusAtendimento === 'PENDENTE' ? '. Falta concluir o atendimento.' : '');
-    case 'CANCELADA':
+    case 'ATENDIDA': {
+      /*
+        A GAVETA DIZ O MESMO QUE A LINHA DA LISTA (29/11/2026). Com o carimbo,
+        quem registrou e a hora — e, quando não foi quem atende, de quem era a
+        consulta. Sem ele (API de antes), o nome de quem atende, como sempre.
+      */
+      const fez = quemFezNaConsulta(e);
+      const base = fez ? semPonto(fez.frase) : `Consulta atendida${quem ? ` por ${quem}` : ''}`;
+      return base + (statusAtendimento === 'PENDENTE' ? '. Falta concluir o atendimento.' : '');
+    }
+    case 'CANCELADA': {
+      const fez = quemFezNaConsulta(e);
+      const base = fez ? semPonto(fez.frase) : `A consulta${com} foi cancelada`;
       // "Ninguém vai atender" só cobra enquanto a demanda está aberta.
       return statusAtendimento === 'PENDENTE'
-        ? `A consulta${com} foi cancelada. Ninguém vai atender se não houver outra.`
-        : `A consulta${com} foi cancelada.`;
+        ? `${base}. Ninguém vai atender se não houver outra.`
+        : `${base}.`;
+    }
     case 'AGENDADA':
     default:
       return `Consulta${com} em ${rotuloDoInstante(e.inicio)}${sufixoModo}`;
   }
+}
+
+const semPonto = (frase: string) => frase.replace(/\.$/, '');
+
+/**
+ * QUEM FEZ E QUANDO — a linha embaixo da situação, na lista da triagem.
+ *
+ * "Em consulta marcada ou consulta atendida até outras modalidades, é
+ * interessante mostrar quem fez e com a fotinha. E que horas que fez e
+ * quando." — o dono, 29/11/2026, com o print do outro sistema dele.
+ *
+ * O dado existia quase todo e só a gaveta o lia: a consulta guarda quem atende
+ * e a hora, quem a concluiu e quem a cancelou, cada um com o instante; o
+ * atendimento guarda quem o concluiu e quem o cancelou. A lista desenhava
+ * apenas quem registrou a triagem.
+ *
+ * A PESSOA É SEMPRE A DO FATO QUE O CHIP ANUNCIA, e a hora é a desse fato:
+ *
+ *   chip                              pessoa              quando
+ *   Consulta marcada, hoje,           quem ATENDE         a hora DA CONSULTA
+ *     em consulta, ficou para trás
+ *   Consulta atendida                 quem a registrou    quando registrou
+ *   Consulta cancelada                quem cancelou       quando cancelou
+ *   atendimento Cancelado             quem cancelou       quando cancelou
+ *   Concluído, sem consulta           quem concluiu       quando concluiu
+ *
+ * NÃO CHUTA. Sem o carimbo — atendimento fechado antes de 14/09/2026, quando
+ * as colunas não existiam, ou a API da janela de troca — não há linha. "Sem
+ * desfecho" e o resolvido no ato ainda aberto também não têm: o desfecho não
+ * grava o autor, e quem registrou a triagem já está na coluna dela.
+ */
+export interface QuemFez {
+  /** Quem aparece com a foto. Nulo quando a hora ficou e a pessoa não (usuário apagado). */
+  pessoa: PessoaResumo | null;
+  /** O instante do fato, em ISO. */
+  quando: string;
+  /** A frase inteira: a dica do mouse e o que o leitor de tela lê. */
+  frase: string;
+  /** A consulta, quando o fato é dela: a linha leva à agenda. */
+  compromissoId: string | null;
+}
+
+export function quemFezNaConsulta(e: Encaminhamento): QuemFez | null {
+  const dono = nomeDeQuemAtende(e.responsavel);
+  const comDono = dono ? ` ${comQuem(dono)}` : '';
+  const doFato = (pessoa: PessoaResumo | null | undefined, quando: string, frase: string): QuemFez =>
+    ({ pessoa: pessoa ?? null, quando, frase, compromissoId: e.compromissoId });
+
+  switch (e.estado) {
+    case 'ATENDIDA': {
+      if (!e.concluidoEm) return null;
+      const quem = nomeDeQuemAtende(e.concluidoPor);
+      const quando = rotuloDoInstante(e.concluidoEm);
+      /*
+        Concluir a consulta de outro é permitido — quem cobriu é quem sabe o
+        desfecho —, e a frase diz de quem ela era. A foto é de quem fez.
+      */
+      const deOutro = !!e.concluidoPor && !!e.responsavel && e.concluidoPor.id !== e.responsavel.id;
+      const frase = deOutro
+        ? `Consulta ${deQuem(dono)} atendida por ${quem} em ${quando}.`
+        : `Consulta atendida${quem ? ` por ${quem}` : ''} em ${quando}.`;
+      return doFato(e.concluidoPor, e.concluidoEm, frase);
+    }
+    case 'CANCELADA': {
+      if (!e.canceladoEm) return null;
+      const quem = nomeDeQuemAtende(e.canceladoPor);
+      return doFato(
+        e.canceladoPor,
+        e.canceladoEm,
+        `Consulta${comDono} cancelada${quem ? ` por ${quem}` : ''} em ${rotuloDoInstante(e.canceladoEm)}.`,
+      );
+    }
+    default: {
+      const quando = rotuloDoInstante(e.inicio);
+      if (e.estado === 'FICOU_PARA_TRAS') {
+        return doFato(e.responsavel, e.inicio, `Consulta${comDono} marcada para ${quando}, sem registro de atendimento.`);
+      }
+      if ((e.remarcacoes ?? 0) > 0) {
+        const era = e.dataOriginal ? ` (era ${rotuloDoInstante(e.dataOriginal)})` : '';
+        return doFato(e.responsavel, e.inicio, `Consulta${comDono} remarcada para ${quando}${era}.`);
+      }
+      return doFato(e.responsavel, e.inicio, `Consulta${comDono} marcada para ${quando}.`);
+    }
+  }
+}
+
+export function quemFezASituacao(a: {
+  status: StatusAtendimento;
+  encaminhamento?: Encaminhamento | null;
+  concluidoEm?: string | null;
+  concluidoPor?: PessoaResumo | null;
+  canceladoEm?: string | null;
+  canceladoPor?: PessoaResumo | null;
+}): QuemFez | null {
+  /* Cancelado manda: o selo "Cancelado" aparece sempre, e o fato da linha é dele. */
+  if (a.status === 'CANCELADO') {
+    if (!a.canceladoEm) return null;
+    const quem = nomeDeQuemAtende(a.canceladoPor);
+    return {
+      pessoa: a.canceladoPor ?? null,
+      quando: a.canceladoEm,
+      frase: `Atendimento cancelado${quem ? ` por ${quem}` : ''} em ${rotuloDoInstante(a.canceladoEm)}.`,
+      compromissoId: null,
+    };
+  }
+  if (a.encaminhamento) return quemFezNaConsulta(a.encaminhamento);
+  if (a.status === 'CONCLUIDO' && a.concluidoEm) {
+    const quem = nomeDeQuemAtende(a.concluidoPor);
+    return {
+      pessoa: a.concluidoPor ?? null,
+      quando: a.concluidoEm,
+      frase: `Atendimento concluído${quem ? ` por ${quem}` : ''} em ${rotuloDoInstante(a.concluidoEm)}.`,
+      compromissoId: null,
+    };
+  }
+  return null;
 }
 
 /** "Consulta com a Dra. X em qua, 15/09 às 10:00 · por vídeo" — a confirmação logo depois de encaminhar. */

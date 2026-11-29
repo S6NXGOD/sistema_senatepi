@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import {
   Loader2, Search, Plus, Headset, ChevronLeft, ChevronRight, Inbox, MoreVertical,
   Eye, Gavel, CheckCircle2, XCircle, RotateCcw, Trash2, AlertTriangle, RotateCw, X, Clock, Flame,
-  CalendarClock, Paperclip, ListFilter,
+  Paperclip, ListFilter,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -32,7 +32,7 @@ import {
   CANAIS, CANAL_LABEL, DESFECHO_LABEL, DESFECHO_COR, atalhosDaTriagem, formatDataHora,
   MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, type ModalidadeAtendimento,
   corDoStatus, faltaConcluir, filtroDaUrl, filtroDoSeletorDeStatus, mensagemDaFalha, rotuloDoAssunto,
-  oSeloDeSituacaoAcrescenta, tempoDoAtendimento, estadoDoTempoNaListagem,
+  oSeloDeSituacaoAcrescenta, tempoDoAtendimento, estadoDoTempoNaListagem, nomeDeQuemAtende, quemFezASituacao,
   rotuloDoConcluirNoMenu, rotuloDoInstante, rotuloDoStatus, urlTemFiltro, valorDoSeletorDeStatus, vazioDaLista,
   type FilaDoAtendimento,
 } from '@/lib/atendimentos';
@@ -40,7 +40,7 @@ import { ASSUNTO_LABEL, ASSUNTOS } from '@/lib/relatorios';
 import { diasDeAtraso, formatData, formatHora } from '@/lib/agenda';
 import { AvatarPessoa } from '@/components/ui/avatar-pessoa';
 import { SeloModalidade } from '@/components/ui/selo-modalidade';
-import { soOPrimeiroNome } from '@/lib/dashboard';
+import { primeiroNomeCurto } from '@/lib/iniciais';
 import { V } from '@/lib/vocabulario';
 
 const PAGE_SIZE = 20;
@@ -345,6 +345,10 @@ function ListaAtendimentos() {
    * Medido: 35 triagens, DUAS pessoas (Julian Helton 30, Ivo Ramos 5), nenhuma
    * sem atendente. Com dois nomes, a foto resolve num relance e o primeiro
    * nome cabe na fileira de pastilhas do celular.
+   *
+   * O NOME CURTO É O MESMO DA LINHA DE QUEM FEZ (29/11/2026): `primeiroNomeCurto`
+   * mantém o "Dra." e tira a caixa alta. O corte de antes devolvia só "Dra."
+   * quando quem registrava a triagem era uma advogada.
    */
   const QuemTriouCel = ({ a }: { a: AtendimentoLista }) => {
     if (!a.atendente) return null;
@@ -355,7 +359,62 @@ function ListaAtendimentos() {
         title={`Triagem registrada por ${a.atendente.nome} em ${formatDataHora(a.createdAt)}.`}
       >
         <AvatarPessoa nome={nome} url={a.atendente.avatarUrl} tamanho="xs" />
-        <span className="truncate">{soOPrimeiroNome(nome)}</span>
+        <span className="truncate">{primeiroNomeCurto(nome)}</span>
+      </span>
+    );
+  };
+
+  /**
+   * QUEM FEZ E QUANDO, EMBAIXO DA SITUAÇÃO (29/11/2026).
+   *
+   * "Em consulta marcada ou consulta atendida até outras modalidades, é
+   * interessante mostrar quem fez e com a fotinha. E que horas que fez e
+   * quando." A regra de qual pessoa e de qual hora é uma só
+   * (`quemFezASituacao`), a mesma que escreve a frase da gaveta — a linha e a
+   * ficha não podem discordar sobre quem atendeu.
+   *
+   * SEM VERBO NA LINHA: o chip logo acima já diz o que aconteceu, e "Consulta
+   * atendida · Dra. Ana · qui, 27/11 às 16:45" se lê sozinho. A frase inteira
+   * fica na dica do mouse e no leitor de tela. Neutra, sem cor: ninguém
+   * precisa agir por causa dela.
+   *
+   * QUANDO O FATO É DA CONSULTA, A LINHA LEVA À AGENDA. A data da consulta
+   * marcada morava na coluna da triagem, sozinha; mudou para cá, junto de quem
+   * atende, e continua sendo o caminho para a consulta — para quem vê a
+   * agenda. Para quem não vê, é só texto.
+   */
+  const QuemFezCel = ({ a }: { a: AtendimentoLista }) => {
+    const q = quemFezASituacao(a);
+    if (!q) return null;
+    const nome = q.pessoa ? nomeDeQuemAtende(q.pessoa) : '';
+    const conteudo = (
+      <>
+        {q.pessoa && (
+          <span aria-hidden="true" className="shrink-0">
+            <AvatarPessoa nome={nome} url={q.pessoa.avatarUrl} tamanho="xs" titulo={q.frase} />
+          </span>
+        )}
+        <span aria-hidden="true" className="min-w-0 truncate">
+          {nome && `${primeiroNomeCurto(nome)} · `}
+          <span className="tabular-nums">{rotuloDoInstante(q.quando)}</span>
+        </span>
+        <span className="sr-only">{q.frase}</span>
+      </>
+    );
+    const classe = 'inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap text-xs text-muted-foreground';
+    return veAgenda && q.compromissoId ? (
+      <Link
+        href={`/agenda?compromisso=${q.compromissoId}`}
+        onClick={(ev) => ev.stopPropagation()}
+        title={`${q.frase} Toque para abrir na agenda.`}
+        data-quem-fez
+        className={cn(classe, 'min-h-6 underline-offset-2 hover:text-foreground hover:underline')}
+      >
+        {conteudo}
+      </Link>
+    ) : (
+      <span className={classe} title={q.frase} data-quem-fez>
+        {conteudo}
       </span>
     );
   };
@@ -370,47 +429,17 @@ function ListaAtendimentos() {
    *
    * Tinha razão. Cobrar de quem já entregou é o jeito mais rápido de a coluna
    * virar paisagem. Ver `tempoDoAtendimento`: só há espera quando a bola é
-   * desta tela; com consulta marcada, o que se mostra é a DATA dela, neutra.
+   * desta tela.
+   *
+   * Com consulta marcada, esta coluna não mostra mais nada embaixo da data da
+   * triagem (29/11/2026): a data da consulta foi para a situação, ao lado de
+   * quem atende, e continua levando à agenda — ver `QuemFezCel`.
    */
   const EsperaCel = ({ a }: { a: AtendimentoLista }) => {
     const t = tempoDoAtendimento(a);
     const e = estadoDoTempoNaListagem(t, t.tipo === 'ESPERA' ? diasDeAtraso(t.desde) : 0);
 
     if (e.tipo === 'NADA') return null;
-    /*
-      AGENDADO NÃO É ATRASO. Neutro de propósito: a cor âmbar desta tela quer
-      dizer "alguém daqui precisa agir", e aqui ninguém daqui precisa.
-    */
-    if (e.tipo === 'CONSULTA') {
-      const conteudo = (
-        <>
-          <CalendarClock className="h-3 w-3 shrink-0" />
-          {/* "seg, 30/11 às 15:00", na hora de Teresina — com quem e onde ficam no clique. */}
-          consulta {rotuloDoInstante(e.quando)}
-        </>
-      );
-      const titulo = `Consulta marcada para ${formatDataHora(e.quando)} — a triagem já encaminhou.`;
-      /*
-        A DATA DA CONSULTA ABRE A CONSULTA (28/11/2026). Ela estava ali, neutra,
-        e para saber com quem e onde era preciso abrir o atendimento e procurar
-        o botão "Abrir na agenda". Para quem vê a agenda, a própria data é o
-        caminho; para quem não vê, continua só texto.
-      */
-      return veAgenda && a.encaminhamento?.compromissoId ? (
-        <Link
-          href={`/agenda?compromisso=${a.encaminhamento.compromissoId}`}
-          onClick={(ev) => ev.stopPropagation()}
-          title={`${titulo} Toque para abrir na agenda.`}
-          className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-        >
-          {conteudo}
-        </Link>
-      ) : (
-        <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground" title={titulo}>
-          {conteudo}
-        </span>
-      );
-    }
 
     return (
       <span
@@ -643,7 +672,17 @@ function ListaAtendimentos() {
                         )}
                         <span className="truncate">{a.filiado.nomeCompleto}</span>
                       </p>
-                      {rotulo && <p className="truncate text-xs text-muted-foreground">{rotulo}</p>}
+                      {/*
+                        O CANAL E O PRESENCIAL/REMOTO SOB O NOME, como na tabela
+                        (29/11/2026). Moravam no fim da linha da triagem, que
+                        cresceu com o rótulo "Triagem" e passou a quebrar a 400 px
+                        com um "· WhatsApp" solto no começo da fileira de baixo.
+                      */}
+                      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        {rotulo && <span className="min-w-0 truncate">{rotulo} ·</span>}
+                        <span className="shrink-0">{CANAL_LABEL[a.canal]}</span>
+                        {a.modalidade && <SeloModalidade forma={a.modalidade} />}
+                      </p>
                       <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{a.descricao}</p>
                     </button>
                     <button
@@ -660,19 +699,29 @@ function ListaAtendimentos() {
                     linha de 368px quebravam em duas fileiras, e duas delas
                     diziam o mesmo. Fica o resultado, o selo que acrescenta, a
                     espera — e o canal em texto, sem pastilha, porque ele é
-                    contexto e não estado.
+                    contexto e não estado (desde 29/11/2026, sob o nome).
+
+                    DUAS LINHAS, DUAS PESSOAS (29/11/2026). Com quem fez a
+                    situação ao lado do chip, o cartão passou a ter dois rostos:
+                    o de quem atendeu e o de quem registrou a triagem. Numa
+                    fileira só, os dois nomes e as duas horas se misturavam. Em
+                    cima, a situação e quem fez — a coluna "Situação" do
+                    computador; embaixo, a triagem, com o nome dela escrito,
+                    porque aqui não há cabeçalho de coluna que o diga.
                   */}
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                    <DataDaTriagemCel a={a} />
-                    <QuemTriouCel a={a} />
-                    <AnexosCel a={a} />
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <ResultadoCel a={a} />
                     {oSeloDeSituacaoAcrescenta(a) && (
                       <Badge className={corDoStatus(a)}>{rotuloDoStatus(a)}</Badge>
                     )}
+                    <QuemFezCel a={a} />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-medium">Triagem</span>
+                    <DataDaTriagemCel a={a} />
+                    <QuemTriouCel a={a} />
                     <EsperaCel a={a} />
-                    <span className="text-muted-foreground">· {CANAL_LABEL[a.canal]}</span>
-                    {a.modalidade && <SeloModalidade forma={a.modalidade} />}
+                    <AnexosCel a={a} />
                   </div>
                   {podeEditar && faltaConcluir(a) && (
                     <Button
@@ -754,11 +803,15 @@ function ListaAtendimentos() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <ResultadoCel a={a} />
-                            {oSeloDeSituacaoAcrescenta(a) && (
-                              <Badge className={`whitespace-nowrap ${corDoStatus(a)}`}>{rotuloDoStatus(a)}</Badge>
-                            )}
+                          {/* O que aconteceu, e embaixo quem fez e quando — com a foto (29/11/2026). */}
+                          <div className="flex flex-col items-start gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <ResultadoCel a={a} />
+                              {oSeloDeSituacaoAcrescenta(a) && (
+                                <Badge className={`whitespace-nowrap ${corDoStatus(a)}`}>{rotuloDoStatus(a)}</Badge>
+                              )}
+                            </div>
+                            <QuemFezCel a={a} />
                           </div>
                         </td>
                         <td className="max-w-[360px] px-4 py-3">

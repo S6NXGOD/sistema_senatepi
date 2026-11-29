@@ -49,6 +49,24 @@ const RESPONSAVEL_COM_FOTO = {
   select: { id: true, nome: true, nomeExibicao: true, avatarUrl: true, avatarKey: true },
 } as const;
 
+/**
+ * A CONSULTA COM QUEM E QUANDO (29/11/2026) — o select da regra do
+ * encaminhamento, mais a foto de quem atende e os carimbos de quem concluiu e
+ * de quem cancelou, cada um com a hora. É o que deixa a lista e a gaveta
+ * dizerem "Consulta atendida · Dra. Ana · qui, 27/11 às 16:45".
+ *
+ * Fica fora do `SELECT_CONSULTA_DO_ENCAMINHAMENTO` de propósito: o painel e o
+ * fechamento leem o mesmo recorte e não precisam de rosto nenhum.
+ */
+const CONSULTA_COM_QUEM_E_QUANDO = {
+  ...SELECT_CONSULTA_DO_ENCAMINHAMENTO,
+  responsavel: RESPONSAVEL_COM_FOTO,
+  concluidoEm: true,
+  concluidoPorUsuario: RESPONSAVEL_COM_FOTO,
+  canceladoEm: true,
+  canceladoPorUsuario: RESPONSAVEL_COM_FOTO,
+} as const satisfies Prisma.CompromissoSelect;
+
 /** "na sede" / "por vídeo" / "por telefone" / "“Sala 2”" — como a linha do tempo conta a modalidade. */
 function modalidadeNaFrase(local: string | null | undefined): string {
   const texto = (local ?? '').trim();
@@ -1223,6 +1241,17 @@ export class AtendimentosService {
       urgente: true,
       urgenteMotivo: true,
       conclusaoOrigem: true, conclusaoConsultaId: true,
+      /*
+        QUEM FECHOU O ATENDIMENTO, E QUANDO (29/11/2026). "Em consulta marcada
+        ou consulta atendida até outras modalidades, é interessante mostrar quem
+        fez e com a fotinha. E que horas que fez e quando." As colunas existem
+        desde 14/09/2026 e só a gaveta as lia; a lista desenhava apenas quem
+        registrou a triagem. Pessoa com foto, como o atendente.
+      */
+      concluidoEm: true,
+      concluidoPorUsuario: RESPONSAVEL_COM_FOTO,
+      canceladoEm: true,
+      canceladoPorUsuario: RESPONSAVEL_COM_FOTO,
       filiado: filiadoLista,
       /*
         QUEM REGISTROU A TRIAGEM, COM NOME CURTO E FOTO (07/10/2026).
@@ -1250,18 +1279,26 @@ export class AtendimentosService {
       */
       _count: { select: { anexos: true } },
       // Só para derivar o estado do encaminhamento e a fila; não sai na resposta.
+      // Com quem atende e quem fechou, com a foto e a hora: a linha da situação.
       compromissos: {
         where: { origemDesfechoId: null },
-        select: SELECT_CONSULTA_DO_ENCAMINHAMENTO,
+        select: CONSULTA_COM_QUEM_E_QUANDO,
       },
     } as const satisfies Prisma.AtendimentoSelect;
     type Lido = Prisma.AtendimentoGetPayload<{ select: typeof select }>;
 
     // O estado e a fila saem da MESMA leitura, com o mesmo relógio: a etiqueta e o filtro não discordam.
-    const comEstado = ({ compromissos, ...item }: Lido) => {
+    const comEstado = ({ compromissos, concluidoPorUsuario, canceladoPorUsuario, ...item }: Lido) => {
       const encaminhamento = situacaoDoEncaminhamento(compromissos, agora);
       const fila = filaDoAtendimento(item, compromissos, agora);
-      return { ...item, ...(encaminhamento ? { encaminhamento } : {}), fila };
+      return {
+        ...item,
+        // O mesmo nome do detalhe: a PESSOA no lugar do id.
+        concluidoPor: concluidoPorUsuario ?? null,
+        canceladoPor: canceladoPorUsuario ?? null,
+        ...(encaminhamento ? { encaminhamento } : {}),
+        fila,
+      };
     };
     const pagina = (total: number, items: ReturnType<typeof comEstado>[]) => ({
       items, total, page, pageSize,
@@ -1313,8 +1350,10 @@ export class AtendimentosService {
           orderBy: { inicio: 'asc' },
           // O select da regra do encaminhamento, mais o título — para a lista e
           // o estado lerem as mesmas colunas. O responsável leva a foto, que o
-          // modal de fechamento mostra no aviso de "esta consulta é da Dra. X".
-          select: { titulo: true, ...SELECT_CONSULTA_DO_ENCAMINHAMENTO, responsavel: RESPONSAVEL_COM_FOTO },
+          // modal de fechamento mostra no aviso de "esta consulta é da Dra. X";
+          // e quem concluiu ou cancelou, com a hora, para a frase da gaveta
+          // dizer o mesmo que a linha da lista (29/11/2026).
+          select: { titulo: true, ...CONSULTA_COM_QUEM_E_QUANDO },
         },
         filiado: {
           select: {

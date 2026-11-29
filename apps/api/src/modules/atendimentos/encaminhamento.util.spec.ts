@@ -34,6 +34,81 @@ function consulta(parcial: Omit<Partial<ConsultaDoEncaminhamento>, 'inicio'> & {
   };
 }
 
+/**
+ * QUEM ATENDEU OU CANCELOU, E QUANDO (29/11/2026).
+ *
+ * "Em consulta marcada ou consulta atendida até outras modalidades, é
+ * interessante mostrar quem fez e com a fotinha. E que horas que fez e
+ * quando." — o dono. O carimbo viaja SÓ com o estado que ele explica, e só
+ * quando a leitura pediu as colunas.
+ */
+describe('o carimbo do fato da consulta', () => {
+  const ANA_COM_FOTO = { ...DRA_ANA, avatarUrl: null, avatarKey: 'avatares/u-ana.jpg' };
+  const IVO = { id: 'u-ivo', nome: 'Ivo Ramos', nomeExibicao: null, avatarUrl: null, avatarKey: null };
+  const CARIMBOS = {
+    concluidoEm: null, concluidoPorUsuario: null, canceladoEm: null, canceladoPorUsuario: null,
+  };
+
+  it('atendida: quem registrou e quando, com a chave da foto (o interceptor precisa dela)', () => {
+    const r = situacaoDoEncaminhamento(
+      [consulta({
+        status: 'CONCLUIDO', inicio: '2026-09-14T13:00:00.000Z', responsavel: ANA_COM_FOTO,
+        ...CARIMBOS, concluidoEm: new Date('2026-09-14T13:50:00.000Z'), concluidoPorUsuario: ANA_COM_FOTO,
+      })],
+      AGORA,
+    );
+    expect(r).toMatchObject({
+      estado: 'ATENDIDA',
+      responsavel: ANA_COM_FOTO,
+      concluidoEm: new Date('2026-09-14T13:50:00.000Z'),
+      concluidoPor: ANA_COM_FOTO,
+    });
+    expect(r).not.toHaveProperty('canceladoEm');
+  });
+
+  it('cancelada: quem cancelou e quando', () => {
+    const r = situacaoDoEncaminhamento(
+      [consulta({
+        status: 'CANCELADO', inicio: '2026-09-16T13:00:00.000Z',
+        ...CARIMBOS, canceladoEm: new Date('2026-09-15T12:10:00.000Z'), canceladoPorUsuario: IVO,
+      })],
+      AGORA,
+    );
+    expect(r).toMatchObject({ estado: 'CANCELADA', canceladoEm: new Date('2026-09-15T12:10:00.000Z'), canceladoPor: IVO });
+    expect(r).not.toHaveProperty('concluidoEm');
+  });
+
+  /** A tela não pode dizer "atendida às 16:45" de uma consulta que voltou a ser marcada. */
+  it('consulta de pé não leva carimbo de conclusão, mesmo que a coluna tenha ficado para trás', () => {
+    const r = situacaoDoEncaminhamento(
+      [consulta({
+        inicio: '2026-09-16T13:00:00.000Z',
+        ...CARIMBOS, concluidoEm: new Date('2026-09-14T13:50:00.000Z'), concluidoPorUsuario: IVO,
+      })],
+      AGORA,
+    );
+    expect(r?.estado).toBe('AGENDADA');
+    expect(r).not.toHaveProperty('concluidoEm');
+    expect(r).not.toHaveProperty('concluidoPor');
+  });
+
+  /** O painel e o fechamento leem sem as colunas: a resposta deles não muda de forma. */
+  it('sem as colunas na leitura, não acrescenta nada — nem foto', () => {
+    const r = situacaoDoEncaminhamento([consulta({ status: 'CONCLUIDO', inicio: '2026-09-14T13:00:00.000Z' })], AGORA);
+    expect(r).not.toHaveProperty('concluidoEm');
+    expect(r).not.toHaveProperty('concluidoPor');
+    expect(r?.responsavel).toEqual(DRA_ANA);
+  });
+
+  it('registro fechado por usuário que foi apagado: a hora fica, a pessoa vem nula', () => {
+    const r = situacaoDoEncaminhamento(
+      [consulta({ status: 'CONCLUIDO', inicio: '2026-09-14T13:00:00.000Z', ...CARIMBOS, concluidoEm: new Date('2026-09-14T13:50:00.000Z') })],
+      AGORA,
+    );
+    expect(r).toMatchObject({ concluidoEm: new Date('2026-09-14T13:50:00.000Z'), concluidoPor: null });
+  });
+});
+
 describe('situacaoDoEncaminhamento', () => {
   it('sem consulta não há encaminhamento a mostrar', () => {
     expect(situacaoDoEncaminhamento([], AGORA)).toBeNull();
