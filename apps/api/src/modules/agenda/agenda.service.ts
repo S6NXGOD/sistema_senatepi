@@ -738,10 +738,13 @@ export class AgendaService {
            movimentação, e a gaveta mandava procurar a origem na aba errada. */
         _count: { select: { anexos: true, origemMovimentacoes: true } },
         // Detalhe expõe mais do filiado (contato) — a tela é de trabalho interno.
+        // O SECUNDÁRIO também (30/11/2026): a importação gravou o celular de
+        // centenas de ativos só nele, e a gaveta dizia "sem telefone" com o
+        // WhatsApp na ficha — justo na consulta a distância.
         filiado: {
           select: {
             id: true, nomeCompleto: true, matricula: true, cpf: true,
-            telefonePrincipal: true, email: true, formacao: true,
+            telefonePrincipal: true, telefoneSecundario: true, email: true, formacao: true,
           },
         },
         responsavel: { select: { id: true, nome: true, nomeExibicao: true, avatarUrl: true, avatarKey: true, role: true } },

@@ -29,6 +29,7 @@ import {
 } from '@/components/atendimentos/painel-da-consulta';
 import { useInvalidarAtendimentoEAgenda } from '@/components/atendimentos/fechar-atendimento-modal';
 import { WhatsAppIcon } from '@/components/whatsapp-icon';
+import { BotaoDoLinkDeRecadastro } from '@/components/filiados/botao-link-recadastro';
 import { listarAcervo } from '@/lib/anexos';
 import { V } from '@/lib/vocabulario';
 import { cn } from '@/lib/utils';
@@ -164,6 +165,7 @@ export function NovoAtendimentoDrawer({
   const consulta = useConsultaDoEncaminhamento({
     ativo: open && destino === 'CONSULTA' && etapa.tipo === 'FORMULARIO',
     filiadoId: filiadoId || null,
+    filiadoNome: filiadoNome || null,
     telefones: fichaDoFiliado
       ? { telefonePrincipal: fichaDoFiliado.telefonePrincipal, telefoneSecundario: fichaDoFiliado.telefoneSecundario }
       : null,
@@ -545,11 +547,17 @@ export function NovoAtendimentoDrawer({
                 })}
               </div>
               {(() => {
-                // Remoto: por onde a triagem vai falar com a pessoa — o número da ficha.
-                const contato = modalidade === 'REMOTA' ? contatoDoAtendimentoRemoto(fichaDoFiliado) : null;
+                /*
+                  Remoto: por onde a triagem vai falar com a pessoa — o número da
+                  ficha, ou o link para ela informar (30/11/2026). Com a consulta
+                  sendo marcada, quem diz é o painel dela, logo abaixo, e mais
+                  exato (telefone ou vídeo): duas linhas e dois botões para a
+                  mesma falta seria a mesma coisa dita duas vezes.
+                */
+                const contato = modalidade === 'REMOTA' && destino !== 'CONSULTA' ? contatoDoAtendimentoRemoto(fichaDoFiliado) : null;
                 if (!contato) return null;
                 return (
-                  <p
+                  <div
                     className={cn(
                       'flex items-start gap-1.5 text-xs',
                       contato.falta ? 'text-amber-800 dark:text-amber-300' : 'text-muted-foreground',
@@ -559,8 +567,13 @@ export function NovoAtendimentoDrawer({
                     {contato.falta
                       ? <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       : <Phone className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-                    {contato.texto}
-                  </p>
+                    <span className="min-w-0">
+                      {contato.texto}
+                      {contato.pedirOLink && (
+                        <BotaoDoLinkDeRecadastro filiadoId={filiadoId} nome={filiadoNome} className="mt-2 flex" />
+                      )}
+                    </span>
+                  </div>
                 );
               })()}
             </fieldset>

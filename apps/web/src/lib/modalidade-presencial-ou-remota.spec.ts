@@ -156,13 +156,22 @@ describe('a triagem — o Novo atendimento e o passo da consulta', () => {
     expect(consultaPelaModalidade(undefined)).toBe('SEDE');
   });
 
+  /*
+    E QUANDO NÃO HÁ WHATSAPP, A LINHA OFERECE O LINK (30/11/2026): "caso ele não
+    tenha, mandar preencher com o link de recadastramento". Fixo serve para
+    ligar — não é falta, não ganha âmbar —, mas também ganha o link: o WhatsApp
+    é por onde o advogado manda o link da chamada.
+  */
   it('remoto diz por onde falar com a pessoa — o número da ficha, ou a falta dele', () => {
     expect(contatoDoAtendimentoRemoto({ telefonePrincipal: '86999887766' }))
-      .toEqual({ falta: false, texto: expect.stringContaining('WhatsApp') });
+      .toEqual({ falta: false, pedirOLink: false, texto: expect.stringContaining('WhatsApp') });
     expect(contatoDoAtendimentoRemoto({ telefonePrincipal: '8632211000' }))
-      .toEqual({ falta: false, texto: expect.stringContaining('sem WhatsApp') });
+      .toEqual({ falta: false, pedirOLink: true, texto: expect.stringContaining('sem WhatsApp') });
     expect(contatoDoAtendimentoRemoto({ telefonePrincipal: null, telefoneSecundario: '' }))
-      .toEqual({ falta: true, texto: expect.stringContaining('não tem telefone') });
+      .toEqual({ falta: true, pedirOLink: true, texto: expect.stringContaining('não tem telefone') });
+    // O celular só no secundário (a importação gravou centenas assim) também é WhatsApp.
+    expect(contatoDoAtendimentoRemoto({ telefonePrincipal: '8632211000', telefoneSecundario: '86999887766' }))
+      .toMatchObject({ falta: false, pedirOLink: false, texto: expect.stringContaining('(86) 99988-7766') });
     // Ficha ainda carregando: nada a dizer, em vez de "não tem telefone".
     expect(contatoDoAtendimentoRemoto(undefined)).toBeNull();
   });

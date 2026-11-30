@@ -31,7 +31,7 @@ import {
   CanalAtendimento, DesfechoAtendimento, StatusAtendimento, AtendimentoLista, FiltroDaUrl, AcaoDeFechar,
   CANAIS, CANAL_LABEL, DESFECHO_LABEL, DESFECHO_COR, atalhosDaTriagem, formatDataHora,
   MODALIDADES_ATENDIMENTO, MODALIDADE_ATENDIMENTO_LABEL, type ModalidadeAtendimento,
-  corDoStatus, faltaConcluir, filtroDaUrl, filtroDoSeletorDeStatus, mensagemDaFalha, rotuloDoAssunto,
+  corDoStatus, faltaConcluir, filtroDaUrl, filtroDoSeletorDeStatus, mensagemDaFalha, rotuloDoAssunto, DIAS_PARA_A_TRIAGEM_PARADA,
   oSeloDeSituacaoAcrescenta, tempoDoAtendimento, estadoDoTempoNaListagem, nomeDeQuemAtende, quemFezASituacao,
   rotuloDoConcluirNoMenu, rotuloDoInstante, rotuloDoStatus, urlTemFiltro, valorDoSeletorDeStatus, vazioDaLista,
   type FilaDoAtendimento,
@@ -401,7 +401,14 @@ function ListaAtendimentos() {
         <span className="sr-only">{q.frase}</span>
       </>
     );
-    const classe = 'inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap text-xs text-muted-foreground';
+    /*
+      `relative` NÃO É ENFEITE (30/11/2026). O `sr-only` é `position: absolute`:
+      sem um ancestral posicionado, ele se posiciona pela PÁGINA, escapa do
+      <main> que rola e estica a página inteira — uma frase por linha, a última
+      lá embaixo. Foi o "vão branco enorme" da triagem: 353 px no computador e
+      1.704 px no celular, medidos com doze linhas.
+    */
+    const classe = 'relative inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap text-xs text-muted-foreground';
     return veAgenda && q.compromissoId ? (
       <Link
         href={`/agenda?compromisso=${q.compromissoId}`}
@@ -452,7 +459,8 @@ function ListaAtendimentos() {
           'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums',
           e.dias >= 7
             ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
-            : e.dias >= 3
+            // O mesmo número que faz o lembrete sonoro tocar: a cor e o som não discordam.
+            : e.dias >= DIAS_PARA_A_TRIAGEM_PARADA
               ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300'
               : 'text-muted-foreground',
         )}

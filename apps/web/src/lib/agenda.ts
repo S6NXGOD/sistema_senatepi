@@ -298,6 +298,8 @@ export interface CompromissoDetalhe extends Compromisso {
   filiado: (FiliadoCard & {
     cpf: string | null;
     telefonePrincipal: string | null;
+    /** Opcional pela janela de troca: a API de antes não mandava (30/11/2026). */
+    telefoneSecundario?: string | null;
     email: string | null;
     formacao: string | null;
   }) | null;

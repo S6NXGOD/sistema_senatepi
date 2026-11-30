@@ -28,7 +28,15 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-cinza-claro dark:bg-background">
+    /*
+      `relative` É A TRAVA DO VÃO BRANCO (30/11/2026). Tudo aqui rola dentro do
+      <main>; a página em si nunca deveria rolar. Mas um elemento `absolute` sem
+      ancestral posicionado (o `sr-only` de leitor de tela é um) se posiciona
+      pela PÁGINA: escapa do `overflow-hidden`, e a página ganha uma segunda
+      barra de rolagem com um vão vazio embaixo — foi o que apareceu na lista da
+      triagem. Com a casca posicionada, ele fica preso a ela e é cortado aqui.
+    */
+    <div className="relative flex h-screen overflow-hidden bg-cinza-claro dark:bg-background">
       <Sidebar />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Topbar />

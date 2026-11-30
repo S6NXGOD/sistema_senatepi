@@ -34,8 +34,10 @@ import { useAuth } from '@/lib/auth';
 import { podeEditar, podeVer } from '@/lib/permissoes';
 import { definirAdvogadosDoProcesso, listarAdvogadosDoProcesso } from '@/lib/partes';
 import {
-  CANAL_LABEL, fraseDaTriagemNaConsulta, linkWhatsApp, mensagemSaudacao, rotuloDoAssunto, type CanalAtendimento,
+  CANAL_LABEL, contatoParaQuemAtende, fraseDaTriagemNaConsulta, linkWhatsApp, mensagemDoAdvogadoAoFiliado, rotuloDoAssunto,
+  type CanalAtendimento,
 } from '@/lib/atendimentos';
+import { BotaoDoLinkDeRecadastro } from '@/components/filiados/botao-link-recadastro';
 import { listarPlantao, estaNoHorario, nomeDeExibicao } from '@/lib/escalas';
 import { PolosDoProcesso } from '@/components/agenda/polos-do-processo';
 import { formatNPU, ehPreProcessual } from '@/lib/processos';
@@ -207,11 +209,22 @@ export function CompromissoDrawer({
     }
   }
 
+  /*
+    O CONTATO QUE O ADVOGADO PRECISA (30/11/2026): o celular vem do principal
+    OU do secundário — a gaveta lia só o principal e dizia "sem telefone" com o
+    número na ficha —, e na consulta a mensagem já leva dia, hora e, por vídeo,
+    o link da chamada. Ver `contatoParaQuemAtende` e `mensagemDoAdvogadoAoFiliado`.
+  */
+  const contato = contatoParaQuemAtende(filiado, comoVaiSer);
+
   function abrirWhatsApp() {
     if (!filiado || !c) return;
-    if (!filiado.telefonePrincipal) return toast.error(`${V.Filiado} sem telefone cadastrado.`);
-    const url = linkWhatsApp(filiado.telefonePrincipal, mensagemSaudacao({ nome: filiado.nomeCompleto, data: c.inicio }));
-    if (!url) return toast.error('Telefone inválido para WhatsApp.');
+    const url = linkWhatsApp(
+      filiado.telefonePrincipal,
+      mensagemDoAdvogadoAoFiliado(c, filiado.nomeCompleto),
+      filiado.telefoneSecundario,
+    );
+    if (!url) return toast.error(`${V.Filiado} sem celular no cadastro.`);
     window.open(url, '_blank');
   }
 
@@ -670,14 +683,30 @@ export function CompromissoDrawer({
               <p className="text-sm font-medium">{filiado.nomeCompleto}</p>
               <div className="mt-1.5 space-y-1 text-sm text-muted-foreground">
                 {filiado.cpf && <p className="flex items-center gap-2"><User className="h-3.5 w-3.5" /> {mascararCpf(filiado.cpf)}</p>}
-                <p className="flex items-center gap-2"><Phone className="h-3.5 w-3.5" /> {filiado.telefonePrincipal || 'sem telefone'}</p>
+                <p className="flex items-center gap-2"><Phone className="h-3.5 w-3.5" /> {contato.linha}</p>
                 {filiado.email && <p className="flex items-center gap-2"><Mail className="h-3.5 w-3.5" /> {filiado.email}</p>}
                 {filiado.formacao && <p className="flex items-center gap-2"><GraduationCap className="h-3.5 w-3.5" /> {filiado.formacao}</p>}
               </div>
+              {/*
+                CONSULTA A DISTÂNCIA SEM CONTATO: dito aqui, antes da hora, e
+                com o link de recadastramento para quem pode gerá-lo.
+              */}
+              {contato.aviso && (
+                <div className="mt-2.5 rounded-md border border-amber-300 bg-amber-50/70 px-2.5 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
+                  <p className="flex items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{contato.aviso}</span>
+                  </p>
+                  <BotaoDoLinkDeRecadastro filiadoId={filiado.id} nome={filiado.nomeCompleto} className="mt-2 flex" />
+                </div>
+              )}
               <div className="mt-3 flex flex-wrap gap-2">
-                <Button size="sm" className="bg-[#25D366] text-white hover:bg-[#20bd5a]" onClick={abrirWhatsApp}>
-                  <WhatsAppIcon className="h-4 w-4" /> WhatsApp
-                </Button>
+                {/* Sem celular não há WhatsApp: o botão que só daria erro não aparece. */}
+                {contato.celular && (
+                  <Button size="sm" className="bg-[#25D366] text-white hover:bg-[#20bd5a]" onClick={abrirWhatsApp}>
+                    <WhatsAppIcon className="h-4 w-4" /> WhatsApp
+                  </Button>
+                )}
                 <Link href={`/filiados/${filiado.id}`}>
                   <Button size="sm" variant="outline"><ExternalLink className="h-4 w-4" /> Ver cadastro</Button>
                 </Link>

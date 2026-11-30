@@ -89,6 +89,7 @@ export function RegistrarDesfechoModal({
   const consulta = useConsultaDoEncaminhamento({
     ativo: encaminhando,
     filiadoId: atendimento?.filiado.id ?? null,
+    filiadoNome: atendimento?.filiado.nomeCompleto ?? null,
     telefones: atendimento?.telefones,
   });
   const { reiniciar: reiniciarConsulta } = consulta;

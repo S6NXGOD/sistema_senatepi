@@ -3,6 +3,7 @@ import { tenant } from '@/tenant.config';
 import { ASSUNTO_LABEL, ASSUNTOS } from './relatorios';
 import { celularParaWhatsApp, linkWhatsApp as linkDoWhatsApp } from './whatsapp';
 import { normalizarLinkReuniao } from './link-reuniao';
+import { primeiroNomeCurto } from './iniciais';
 import { V } from './vocabulario';
 
 // ---------------------------------------------------------------------------
@@ -525,6 +526,15 @@ export type EstadoDoTempo =
   | { tipo: 'NADA' }
   | { tipo: 'ESPERA'; desde: string; dias: number; desdeA?: 'CONSULTA' };
 
+/**
+ * A PARTIR DE QUANTOS DIAS A TRIAGEM ESTÁ PARADA — o âmbar do "há N dias" da
+ * lista lê este número (29/11/2026). Antes de 3 dias a espera sai em cinza.
+ * Qualquer aviso que diga "triagem parada" tem de ler o MESMO número: um aviso
+ * por uma coisa que a própria lista ainda não pinta seria alarme que a tela
+ * desmente.
+ */
+export const DIAS_PARA_A_TRIAGEM_PARADA = 3;
+
 export function estadoDoTempoNaListagem(t: TempoDoAtendimento, dias: number): EstadoDoTempo {
   if (t.tipo === 'DATA' || t.tipo === 'CONSULTA') return { tipo: 'NADA' };
   if (dias <= 0) return { tipo: 'NADA' };
@@ -622,9 +632,13 @@ export function linkWhatsApp(
   return celular ? linkDoWhatsApp(celular, mensagem) : null;
 }
 
-/** Primeiro nome, para a saudação. */
+/**
+ * Primeiro nome, para a saudação — SEM GRITAR (30/11/2026). A base grava muito
+ * nome em caixa alta, e a mensagem saía "Olá, MARCIA." para o filiado. A regra
+ * do nome curto é a de `lib/iniciais` (a mesma do rosto na tela).
+ */
 export function primeiroNomeDe(nome: string): string {
-  return nome.trim().split(/\s+/)[0] || nome.trim();
+  return primeiroNomeCurto(nome) || nome.trim();
 }
 
 /** Saudação de WhatsApp referenciando o atendimento. Sem emoji (regra da casa). */
@@ -1243,21 +1257,47 @@ export function telefoneParaLer(t: string | null | undefined): string | null {
  * O momento de pedir o número é este: o filiado está no balcão ou na linha.
  * Por isso a falta é dita ANTES de marcar, e não só na confirmação.
  */
+/**
+ * O CONTATO PARA O REMOTO — o que a tela diz, e se ela oferece o link.
+ *
+ * `pedirOLink` (30/11/2026): "se a triagem marcar remoto, já puxa sozinho o
+ * WhatsApp do filiado? E caso ele não tenha, mandar preencher com o link de
+ * recadastramento? A ideia é chegar bem mastigada ao advogado." O número já
+ * vinha do cadastro; faltando, a frase só mandava "pedir e atualizar a ficha".
+ * Agora a própria linha oferece o link — o filiado informa o celular do
+ * próprio telefone, a ficha recebe na hora (a conferência da equipe vem
+ * depois), e o advogado encontra o WhatsApp na consulta.
+ */
+export interface ContatoDoRemoto {
+  falta: boolean;
+  texto: string;
+  /** O cadastro não tem celular: a linha oferece o link de recadastramento. */
+  pedirOLink: boolean;
+}
+
 export function contatoDaConsultaRemota(
   modalidade: ModalidadeConsulta,
   filiado: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null | undefined,
-): { falta: boolean; texto: string } | null {
+): ContatoDoRemoto | null {
   if (modalidade === 'SEDE' || !filiado) return null;
   if (modalidade === 'TELEFONE') {
     const fone = telefoneParaLer(filiado.telefonePrincipal) ?? telefoneParaLer(filiado.telefoneSecundario);
     return fone
-      ? { falta: false, texto: `O advogado vai ligar para ${fone}, o telefone do cadastro. Confira com o ${V.filiado} se é esse.` }
-      : { falta: true, texto: `O cadastro não tem telefone. Peça o número agora e atualize a ficha — sem ele, não há para onde ligar.` };
+      ? { falta: false, pedirOLink: false, texto: `O advogado vai ligar para ${fone}, o telefone do cadastro. Confira com o ${V.filiado} se é esse.` }
+      : {
+          falta: true,
+          pedirOLink: true,
+          texto: `O cadastro não tem telefone, e sem ele não há para onde ligar. Mande o link para o ${V.filiado} informar o número — ou peça agora e atualize a ficha.`,
+        };
   }
   const celular = celularParaWhatsApp(filiado.telefonePrincipal, filiado.telefoneSecundario);
   return celular
-    ? { falta: false, texto: `O link da chamada pode ir pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` }
-    : { falta: true, texto: `O cadastro não tem celular: o link vai ter de chegar ao ${V.filiado} por outro meio. Se ele estiver aí, peça o número.` };
+    ? { falta: false, pedirOLink: false, texto: `O link da chamada pode ir pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` }
+    : {
+        falta: true,
+        pedirOLink: true,
+        texto: `O cadastro não tem celular, então o link da chamada não tem como ir pelo WhatsApp. Mande o link para o ${V.filiado} informar o número — ou peça agora, se ele estiver aí.`,
+      };
 }
 
 /**
@@ -1299,13 +1339,79 @@ export function modalidadeTravadaPelaConsulta(enc: { estado: EstadoEncaminhament
  */
 export function contatoDoAtendimentoRemoto(
   filiado: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null | undefined,
-): { falta: boolean; texto: string } | null {
+): ContatoDoRemoto | null {
   if (!filiado) return null;
   const celular = celularParaWhatsApp(filiado.telefonePrincipal, filiado.telefoneSecundario);
-  if (celular) return { falta: false, texto: `O contato vai pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` };
+  if (celular) {
+    return { falta: false, pedirOLink: false, texto: `O contato vai pelo WhatsApp ${telefoneParaLer(celular)}, o celular do cadastro.` };
+  }
   const fone = telefoneParaLer(filiado.telefonePrincipal) ?? telefoneParaLer(filiado.telefoneSecundario);
-  if (fone) return { falta: false, texto: `O contato vai pelo telefone ${fone}, do cadastro — ele não é celular, então sem WhatsApp.` };
-  return { falta: true, texto: `O cadastro não tem telefone. Peça um número agora e atualize a ficha — sem ele, não há como atender a distância.` };
+  /*
+    FIXO SERVE PARA LIGAR, e por isso não é falta — mas o WhatsApp é o que o
+    advogado usa para mandar o link da chamada. A linha oferece o link sem cor
+    de alerta: se o filiado tiver celular, ele mesmo informa.
+  */
+  if (fone) {
+    return {
+      falta: false,
+      pedirOLink: true,
+      texto: `O contato vai pelo telefone ${fone}, do cadastro — é fixo, então sem WhatsApp. Se o ${V.filiado} tiver celular, mande o link para ele informar.`,
+    };
+  }
+  return {
+    falta: true,
+    pedirOLink: true,
+    texto: `O cadastro não tem telefone. Mande o link para o ${V.filiado} informar o WhatsApp do próprio celular — ou peça o número agora e atualize a ficha.`,
+  };
+}
+
+/**
+ * O QUE O ADVOGADO VÊ DO CONTATO, na gaveta da atividade (30/11/2026).
+ *
+ * A gaveta lia só o telefone PRINCIPAL: quem tem o celular no secundário (383
+ * ativos em 13/09/2026, pela planilha importada) aparecia "sem telefone", e o
+ * botão do WhatsApp respondia "sem telefone cadastrado" com o número na ficha.
+ * Agora a regra é a mesma da triagem (`celularParaWhatsApp`, os dois campos), e
+ * a consulta a distância diz o que falta ANTES de o advogado precisar.
+ */
+export function contatoParaQuemAtende(
+  filiado: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null | undefined,
+  como: 'PRESENCIAL' | 'VIDEO' | 'TELEFONE' | null,
+): { linha: string; celular: string | null; aviso: string | null } {
+  const celular = celularParaWhatsApp(filiado?.telefonePrincipal, filiado?.telefoneSecundario);
+  if (celular) return { linha: `WhatsApp ${telefoneParaLer(celular)}`, celular, aviso: null };
+  const fone = telefoneParaLer(filiado?.telefonePrincipal) ?? telefoneParaLer(filiado?.telefoneSecundario);
+  const semWhatsApp = 'Sem celular no cadastro: o link da chamada não tem como ir pelo WhatsApp.';
+  if (fone) return { linha: `${fone} · fixo, sem WhatsApp`, celular: null, aviso: como === 'VIDEO' ? semWhatsApp : null };
+  return {
+    linha: 'sem telefone',
+    celular: null,
+    aviso: como === 'VIDEO' ? semWhatsApp : como === 'TELEFONE' ? 'Sem telefone no cadastro: não há para onde ligar.' : null,
+  };
+}
+
+/**
+ * A MENSAGEM QUE O ADVOGADO MANDA PELO WHATSAPP DA GAVETA.
+ *
+ * Na consulta, a mesma da confirmação da triagem — dia, hora, como vai ser e,
+ * por vídeo, o link para entrar. Era a saudação genérica, que falava em
+ * "atendimento registrado em" com a data da CONSULTA e deixava o link de fora:
+ * o advogado tinha de copiar o link, voltar e colar. No resto, a saudação.
+ */
+export function mensagemDoAdvogadoAoFiliado(
+  c: {
+    tipo: string;
+    inicio: string;
+    local?: string | null;
+    linkReuniao?: string | null;
+    responsavel: { nome: string; nomeExibicao?: string | null } | null;
+  },
+  nomeFiliado: string,
+): string {
+  if (c.tipo === 'CONSULTA_JURIDICA') {
+    return mensagemDaConsulta({ nomeFiliado, responsavel: c.responsavel, inicio: c.inicio, local: c.local, linkReuniao: c.linkReuniao });
+  }
+  return mensagemSaudacao({ nome: nomeFiliado, data: c.inicio });
 }
 
 /*

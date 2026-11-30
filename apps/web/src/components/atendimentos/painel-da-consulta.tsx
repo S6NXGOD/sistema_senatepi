@@ -24,6 +24,7 @@ import {
   deQuem, diaBR, erroDaConsultaNova, horaBR, mensagemDaConsulta, ninguemNaHora, nomeDeQuemAtende, rotuloDoDia,
 } from '@/lib/atendimentos';
 import { V } from '@/lib/vocabulario';
+import { BotaoDoLinkDeRecadastro } from '@/components/filiados/botao-link-recadastro';
 
 const inputCls = 'h-12 w-full rounded-md border border-input bg-background px-3 text-base md:h-10 md:text-sm';
 
@@ -44,9 +45,11 @@ const ICONE_DA_FORMA: Record<ModalidadeConsulta, typeof Video> = {
  * `ativo` liga as leituras: fechado, ou com outra saída escolhida, o painel não
  * pergunta nada ao servidor.
  */
-export function useConsultaDoEncaminhamento({ ativo, filiadoId, telefones }: {
+export function useConsultaDoEncaminhamento({ ativo, filiadoId, filiadoNome, telefones }: {
   ativo: boolean;
   filiadoId: string | null | undefined;
+  /** O nome vai no cabeçalho do link de recadastramento, quando falta o contato. */
+  filiadoNome?: string | null;
   /** Para dizer, antes de marcar, por onde o advogado chega ao filiado. */
   telefones?: { telefonePrincipal?: string | null; telefoneSecundario?: string | null } | null;
 }) {
@@ -141,6 +144,7 @@ export function useConsultaDoEncaminhamento({ ativo, filiadoId, telefones }: {
     dia, setDia, hora, setHora, forma, setForma, link, setLink, pessoas, escolher, tirar,
     processoId, setProcessoId, foraDaEscala, setForaDaEscala,
     padrao, escala, plantao, equipe, processos, inicioLocal, choques, linkConferido, contato,
+    filiadoId: filiadoId ?? null, filiadoNome: filiadoNome ?? null,
     reiniciar,
     /** O que falta para marcar, ou nulo. */
     erro: () => erroDaConsultaNova(dados),
@@ -218,7 +222,7 @@ export function PainelDaConsulta({
 
       {/* Por onde o advogado chega ao filiado — dito antes de marcar, enquanto dá para pedir o número. */}
       {c.contato && (
-        <p
+        <div
           className={cn(
             'flex items-start gap-1.5 rounded-md px-2.5 py-2 text-xs',
             c.contato.falta
@@ -229,8 +233,14 @@ export function PainelDaConsulta({
           {c.contato.falta
             ? <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             : <Phone className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-          <span className="min-w-0">{c.contato.texto}</span>
-        </p>
+          <span className="min-w-0">
+            {c.contato.texto}
+            {/* Sem celular no cadastro: o link para o filiado informar, ali mesmo (30/11/2026). */}
+            {c.contato.pedirOLink && (
+              <BotaoDoLinkDeRecadastro filiadoId={c.filiadoId} nome={c.filiadoNome} className="mt-2 flex" />
+            )}
+          </span>
+        </div>
       )}
 
       {c.forma === 'VIDEO' && (
