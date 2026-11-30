@@ -8,6 +8,7 @@ import { Topbar } from '@/components/topbar';
 import { FaixaDeAtraso } from '@/components/faixa-de-atraso';
 import { LembreteDaPauta } from '@/components/agenda/lembrete-da-pauta';
 import { LembreteDeAtrasadas } from '@/components/agenda/lembrete-de-atrasadas';
+import { LembreteSonoro } from '@/components/lembrete-sonoro';
 import { Loader2 } from 'lucide-react';
 
 /** Casca do administrativo (guard de auth + Sidebar + Topbar). Mobile-first. */
@@ -60,6 +61,12 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           já viu esta semana; o corte é no servidor.
         */}
         <LembreteDeAtrasadas />
+        {/*
+          O LEMBRETE SONORO (29/11/2026) — também na casca: o som e o cartão
+          valem em qualquer tela, a cada 10 minutos, enquanto houver atividade
+          ou triagem parada da pessoa. O cartão fica abaixo dos diálogos.
+        */}
+        <LembreteSonoro />
       </div>
     </div>
   );
