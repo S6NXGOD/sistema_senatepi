@@ -252,9 +252,13 @@ export class DatajudService {
     ).replace(/\/+$/, '');
 
     // Header exata da API Pública do DATAJUD (configurável por ambiente).
+    // É a chave PÚBLICA que o CNJ divulga para todos — não é segredo. O CNJ a
+    // troca de tempos em tempos: em 11/12/2026 a anterior passou a responder
+    // 401 e esta respondeu 200 (testadas lado a lado). A variável de ambiente,
+    // se existir no Railway, vence este padrão.
     this.apiKey = this.config.get<string>(
       'DATAJUD_API_KEY',
-      'cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==',
+      'TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw==',
     );
     this.timeoutMs = Number(this.config.get('DATAJUD_TIMEOUT_MS')) || 90_000;
     this.multiInstancia = flagLigada(this.config.get<string>('DATAJUD_MULTI_INSTANCIA'));
