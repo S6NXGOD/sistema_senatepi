@@ -6,23 +6,23 @@ import {
   IsEnum,
   IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
-  IsPositive,
   IsString,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { StatusParcela, TipoCobranca } from '@prisma/client';
+import { ValorEmReais } from '../../../common/validators/dinheiro.validator';
 
 export class SimularCobrancaDto {
   @ApiProperty({ example: 1200.0, description: 'Valor total a ser dividido nas parcelas.' })
-  @IsNumber({ maxDecimalPlaces: 2 }) @IsPositive()
+  @ValorEmReais()
   valorTotal: number;
 
   @ApiProperty({ example: 12, description: 'Quantidade de parcelas do carnê.' })
-  @IsInt() @Min(1)
+  @IsInt({ message: 'A quantidade de parcelas é um número inteiro.' })
+  @Min(1, { message: 'Informe ao menos 1 parcela.' })
   quantidadeParcelas: number;
 
   @ApiProperty({ example: '2026-08-01', description: 'Competência da 1ª parcela (YYYY-MM-DD).' })
@@ -52,7 +52,7 @@ export class ParcelaInputDto {
   dataVencimento: string;
 
   @ApiProperty({ example: 100.0 })
-  @IsNumber({ maxDecimalPlaces: 2 }) @IsPositive()
+  @ValorEmReais()
   valor: number;
 }
 
@@ -77,7 +77,7 @@ export class GravarCobrancaDto {
 
 export class BaixarParcelaDto {
   @ApiProperty({ example: 150.0, description: 'Valor efetivamente recebido (permite juros/desconto).' })
-  @IsNumber({ maxDecimalPlaces: 2 }) @IsPositive()
+  @ValorEmReais()
   valorPago: number;
 
   @ApiProperty({ description: 'Conta bancária de destino da entrada (Módulo Financeiro).' })

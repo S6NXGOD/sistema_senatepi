@@ -164,6 +164,31 @@ export function formatBRL(v: Dinheiro): string {
   return Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+/**
+ * DINHEIRO SE CONTA EM CENTAVOS — 14/12/2026.
+ *
+ * "Está dando esse erro quando vamos emitir boleto." A tela multiplicava em
+ * ponto flutuante: 12 × 35,90 virava 430.79999999999995, e a API recusa mais de
+ * duas casas. Em centavos a conta é de inteiros e sai exata.
+ */
+export function totalDaCobranca(valor: number, parcelas: number, modo: 'PARCELA' | 'TOTAL'): number {
+  const centavos = Math.round(valor * 100);
+  return (modo === 'PARCELA' ? centavos * parcelas : centavos) / 100;
+}
+
+/**
+ * O que impede um valor digitado de ser cobrado, ou nulo. Terceira casa é
+ * RECUSADA e não arredondada: mudaria a cobrança sem avisar quem digitou.
+ */
+export function erroDoValorEmReais(texto: string): string | null {
+  const v = Number(texto);
+  if (!texto.trim() || !Number.isFinite(v) || !(v > 0)) return 'Informe um valor válido.';
+  const centavos = v * 100;
+  if (Math.abs(centavos - Math.round(centavos)) > 1e-4) return 'Use no máximo 2 casas depois da vírgula no valor.';
+  if (Math.round(centavos) < 1) return 'Informe um valor válido.';
+  return null;
+}
+
 /** "2026-08-10" | ISO → "10/08/2026" (sem deslocar por fuso). */
 export function formatData(iso: string | null | undefined): string {
   if (!iso) return '—';

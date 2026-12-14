@@ -7,7 +7,7 @@ import { CheckCircle2, Loader2, X, Plus, Landmark } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { Input } from '@/components/ui/input';
-import { baixarParcela, formatBRL, Dinheiro } from '@/lib/cobrancas';
+import { baixarParcela, erroDoValorEmReais, formatBRL, Dinheiro } from '@/lib/cobrancas';
 import { listarContas, criarConta } from '@/lib/financeiro';
 import type { PagamentoParaRecibo } from '@/lib/recibos';
 
@@ -88,7 +88,8 @@ export function RegistrarPagamentoModal({
   });
 
   function confirmar() {
-    if (!(Number(valorPago) > 0)) return toast.error('Informe um valor pago válido.');
+    const erroDoValor = erroDoValorEmReais(valorPago);
+    if (erroDoValor) return toast.error(erroDoValor);
     if (!contaId) return toast.error('Selecione a conta bancária de destino.');
     baixar.mutate();
   }

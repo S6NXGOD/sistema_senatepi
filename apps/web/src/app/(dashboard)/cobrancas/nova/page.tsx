@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input';
 import { buscarFiliados, FiliadoBusca } from '@/lib/colonia';
 import {
   simularCobranca, gravarCobranca, TipoCobranca, TIPOS, TIPO_LABEL,
-  ParcelaSimulada, formatBRL,
+  ParcelaSimulada, erroDoValorEmReais, formatBRL, totalDaCobranca,
 } from '@/lib/cobrancas';
 import { V } from '@/lib/vocabulario';
 
@@ -80,12 +80,14 @@ function WizardCobranca() {
     if (!filiadoId) return toast.error(`Selecione o ${V.filiado}.`);
     const valor = Number(valorCampo);
     const qtd = Number(qtdParcelas);
-    if (!(valor > 0)) return toast.error('Informe um valor válido.');
-    if (!(qtd >= 1)) return toast.error('Informe a quantidade de parcelas.');
+    const erroDoValor = erroDoValorEmReais(valorCampo);
+    if (erroDoValor) return toast.error(erroDoValor);
+    if (!Number.isInteger(qtd) || qtd < 1) return toast.error('Informe a quantidade de parcelas, em número inteiro.');
     if (!competencia || !vencimento) return toast.error('Informe as datas base de competência e vencimento.');
 
     // Por parcela: cada mês vale `valor` (total = valor × qtd). Total: divide.
-    const total = modoValor === 'PARCELA' ? valor * qtd : valor;
+    // Em centavos: 12 × 35,90 em ponto flutuante dava 430.79999999999995, e a API recusava.
+    const total = totalDaCobranca(valor, qtd, modoValor);
 
     setSimulando(true);
     try {
@@ -139,7 +141,8 @@ function WizardCobranca() {
   });
 
   function validarGravacao(): boolean {
-    if (parcelas.some((p) => !(Number(p.valor) > 0))) { toast.error('Todas as parcelas precisam de um valor válido.'); return false; }
+    const ruim = parcelas.find((p) => erroDoValorEmReais(p.valor));
+    if (ruim) { toast.error(`Parcela ${ruim.numero}: ${erroDoValorEmReais(ruim.valor)}`); return false; }
     if (parcelas.some((p) => !p.dataCompetencia || !p.dataVencimento)) { toast.error('Preencha as datas de todas as parcelas.'); return false; }
     return true;
   }
@@ -224,7 +227,7 @@ function WizardCobranca() {
               {Number(valorCampo) > 0 && Number(qtdParcelas) >= 1 && (
                 <p className="rounded-md bg-muted/50 px-3 py-2 text-sm text-muted-foreground sm:col-span-2">
                   {modoValor === 'PARCELA' ? (
-                    <>{qtdParcelas}× de <strong>{formatBRL(Number(valorCampo))}</strong> = total de <strong className="text-foreground">{formatBRL(Number(valorCampo) * Number(qtdParcelas))}</strong></>
+                    <>{qtdParcelas}× de <strong>{formatBRL(Number(valorCampo))}</strong> = total de <strong className="text-foreground">{formatBRL(totalDaCobranca(Number(valorCampo), Number(qtdParcelas), 'PARCELA'))}</strong></>
                   ) : (
                     <>Total de <strong>{formatBRL(Number(valorCampo))}</strong> dividido em {qtdParcelas}× de aprox. <strong className="text-foreground">{formatBRL(Number(valorCampo) / Math.max(1, Number(qtdParcelas)))}</strong></>
                   )}
