@@ -1348,6 +1348,13 @@ model ColoniaTemporada {
   /// O que tem em cada acomodação ("2 camas de casal, 1 de solteiro…").
   estruturaUnidade String? @map("estrutura_unidade")
 
+  /// O FORMULÁRIO DA RESERVA, MONTADO PELA DIRETORIA (24/12/2026): o que
+  /// pedir, deixar opcional ou não perguntar, e as perguntas da temporada.
+  /// Vazio = o formulário de sempre (`formularioDaTemporada`).
+  formulario Json?
+  /// "Bom saber antes de ir" — um por linha; vai na página e no comprovante.
+  avisos     String?
+
   lotes             ColoniaLote[]
   reservas          ColoniaReserva[]
   inscricoesSorteio ColoniaSorteioInscricao[]
@@ -1376,18 +1383,33 @@ model ColoniaLote {
   @@map("colonia_lotes")
 }
 
-/// Acomodação (quarto, chalé…) POR LOTE — a mesma lista em todos os lotes da
-/// temporada, identificada pelo `numero`. Quais são, com ar ou ventilador, de
-/// reserva direta ou de sorteio, a diretoria configura na tela. Julho de 2026:
-/// 1-3 ar / direta · 4-5 ventilador / direta · 6 ventilador / sorteio.
+/// Acomodação (quarto, apartamento, chalé) POR LOTE — a mesma lista em todos
+/// os lotes da temporada, identificada pelo `numero` (interno; a tela mostra o
+/// `nome`). O que cada uma é, o que tem e se é de reserva direta ou de sorteio,
+/// a diretoria configura na tela. Julho de 2026: 1-3 ar / direta · 4-5
+/// ventilador / direta · 6 ventilador / sorteio.
 model ColoniaQuarto {
   id           String             @id @default(uuid())
   loteId       String             @map("lote_id")
   numero       Int // 1..N — o mesmo número em todos os lotes
+  /// A coluna de antes: continua gravada (derivada do "o que tem") porque o
+  /// contêiner anterior a lê durante a janela de troca do deploy.
   climatizacao ClimatizacaoQuarto
   modoReserva  ModoReservaQuarto  @map("modo_reserva")
   ativo        Boolean            @default(true)
   createdAt    DateTime           @default(now()) @map("created_at")
+
+  /// O QUE A ACOMODAÇÃO É (24/12/2026) — de cada uma, não mais da temporada:
+  /// uma temporada pode ter quartos, apartamentos e chalés juntos. Sem `tipo`
+  /// é acomodação de antes (julho de 2026): o tipo e as camas vêm da
+  /// temporada e o "o que tem" é o ar ou o ventilador (`descricaoDaUnidade`).
+  tipo        String? // "Quarto" | "Apartamento" | "Chalé"
+  nome        String? // como a recepção chama: "Chalé 2", "Apto 101"
+  comodidades String[] @default([]) // "Ar-condicionado", "TV", "Frigobar"…
+  capacidade  Int? // até quantas pessoas
+  camas       String? // "2 de casal e 1 de solteiro"
+  /// Uma linha do que só ELA tem ("de frente para o mar") — 24/12/2026.
+  detalhe     String?
 
   lote     ColoniaLote      @relation(fields: [loteId], references: [id], onDelete: Cascade)
   reservas ColoniaReserva[]
@@ -1443,6 +1465,10 @@ model ColoniaReserva {
   filiadoSincronizacao  Json?     @map("filiado_sincronizacao") // snapshot [{campo,label,de,para}]
   filiadoSincronizadoId String?   @map("filiado_sincronizado_id") // filiado atualizado (para consulta)
 
+  /// As respostas às perguntas da temporada (24/12/2026), com o texto da
+  /// pergunta do dia: [{ id, pergunta, resposta }]. Vazio = nada perguntado.
+  respostas Json?
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -1494,6 +1520,9 @@ model ColoniaSorteioInscricao {
   filiadoSincronizadoEm DateTime? @map("filiado_sincronizado_em")
   filiadoSincronizacao  Json?     @map("filiado_sincronizacao") // snapshot [{campo,label,de,para}]
   filiadoSincronizadoId String?   @map("filiado_sincronizado_id") // filiado atualizado (para consulta)
+
+  /// As respostas às perguntas da temporada — passam para a reserva no sorteio.
+  respostas Json?
 
   createdAt DateTime @default(now()) @map("created_at")
 

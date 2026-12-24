@@ -8,8 +8,10 @@ import {
   IsEmail,
   IsEnum,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
+  MaxLength,
   MinLength,
   ValidateIf,
 } from 'class-validator';
@@ -22,21 +24,37 @@ export class StatusTemporadaDto {
   status: StatusTemporada;
 }
 
-/** Dados de checkout comuns à reserva direta, à fila de sorteio e à alocação manual. */
+/**
+ * Dados de checkout comuns à reserva direta, à fila de sorteio e à alocação manual.
+ *
+ * Desde 24/12/2026 a TEMPORADA diz o que o formulário pede (`formulario`): a
+ * data de nascimento, o COREN, o e-mail, o local de trabalho e a cidade podem
+ * ser opcionais ou nem perguntados. Por isso são opcionais AQUI — e a
+ * obrigação mora em `faltaNoCheckout`, que no formulário padrão continua
+ * exigindo os mesmos de sempre. Nome, CPF, telefone e formação ficam fixos.
+ */
 export class CheckoutDto {
   @ApiProperty() @IsString() @MinLength(3) nomeCompleto: string;
   @ApiProperty() @IsString() cpf: string;
   @ApiProperty() @IsString() telefone: string;
-  // COREN obrigatório e no formato correspondente à formação (ex.: 123456-ENF).
-  @ApiProperty({ example: '123456-ENF', description: 'COREN no formato <número (1–6 díg.)>-<ENF|TE|AE>, conforme a formação.' })
+  // COREN, quando vem, no formato correspondente à formação (ex.: 123456-ENF).
+  @ApiPropertyOptional({ example: '123456-ENF', description: 'COREN no formato <número (1–6 díg.)>-<ENF|TE|AE>, conforme a formação.' })
+  @IsOptional()
   @IsCorenParaFormacao()
-  coren: string;
+  coren?: string;
   @ApiPropertyOptional() @IsOptional() @IsEmail() email?: string;
   @ApiProperty({ enum: FormacaoColonia }) @IsEnum(FormacaoColonia) formacao: FormacaoColonia;
-  @ApiProperty() @IsString() localTrabalho1: string;
-  @ApiPropertyOptional() @IsOptional() @IsString() localTrabalho2?: string;
-  @ApiProperty() @IsString() cidade: string;
-  @ApiProperty() @IsString() estado: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200) localTrabalho1?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200) localTrabalho2?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) cidade?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(30) estado?: string;
+
+  @ApiPropertyOptional({
+    description: 'Respostas às perguntas da temporada: { [id da pergunta]: texto | sim/não | opção | número }.',
+    example: { p_pessoas: 4, p_pet: false },
+  })
+  @IsOptional() @IsObject()
+  respostas?: Record<string, unknown>;
 
   // LGPD (Lei 13.709/2018) — consentimentos obrigatórios
   @ApiProperty({ description: 'Aceite do Termo de No-Show (obrigatório)' })
@@ -47,9 +65,9 @@ export class CheckoutDto {
 }
 
 export class CreateReservaDiretaDto extends CheckoutDto {
-  // Data de nascimento é obrigatória no checkout público (formato ISO: AAAA-MM-DD).
-  @ApiProperty({ example: '1990-05-20', description: 'Data de nascimento (ISO 8601).' })
-  @IsDataNascimento() dataNascimento: string;
+  // Data de nascimento (ISO AAAA-MM-DD): obrigatória no formulário padrão — quem decide é `faltaNoCheckout`.
+  @ApiPropertyOptional({ example: '1990-05-20', description: 'Data de nascimento (ISO 8601).' })
+  @IsOptional() @IsDataNascimento() dataNascimento?: string;
   @ApiProperty({ description: 'Slug (link público) da campanha — deve estar ATIVA.' })
   @IsString() @IsNotEmpty() slug: string;
   @ApiProperty() @IsString() loteId: string;
@@ -57,9 +75,9 @@ export class CreateReservaDiretaDto extends CheckoutDto {
 }
 
 export class EntrarSorteioDto extends CheckoutDto {
-  // Data de nascimento é obrigatória no checkout público (formato ISO: AAAA-MM-DD).
-  @ApiProperty({ example: '1990-05-20', description: 'Data de nascimento (ISO 8601).' })
-  @IsDataNascimento() dataNascimento: string;
+  // Data de nascimento (ISO AAAA-MM-DD): obrigatória no formulário padrão — quem decide é `faltaNoCheckout`.
+  @ApiPropertyOptional({ example: '1990-05-20', description: 'Data de nascimento (ISO 8601).' })
+  @IsOptional() @IsDataNascimento() dataNascimento?: string;
   @ApiProperty({ description: 'Slug (link público) da campanha — deve estar ATIVA.' })
   @IsString() @IsNotEmpty() slug: string;
   @ApiProperty() @IsString() loteId: string;

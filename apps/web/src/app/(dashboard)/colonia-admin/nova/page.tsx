@@ -15,14 +15,18 @@ import {
   CampanhaResumo, ConfiguracaoTemporada, TemporadaPayload,
   criarTemporada, enviarFotoTemporada, getConfiguracao, listarCampanhas,
 } from '@/lib/colonia';
-import { DESENHO_JULHO, plural, regraDaAnterior, renumerar } from '@/lib/colonia-temporada';
+import {
+  DESENHO_JULHO, arrumarUnidades, contar, lotesPadrao, palavrasDaTemporada, unidadeDaConfiguracao,
+} from '@/lib/colonia-temporada';
+import { ehFormularioPadrao, formularioDaTemporada } from '@/lib/colonia-formulario';
 import { useAuth } from '@/lib/auth';
 import { podeEditar } from '@/lib/permissoes';
 
 /**
  * NOVA TEMPORADA (23/12/2026). Ninguém monta colônia do zero: a tela já abre
- * com o que valeu na última (lugar, foto, acomodações, a regra dos períodos).
- * A diretoria escolhe a data e muda só o que for diferente.
+ * com o que valeu na última — os MESMOS lotes e horários (andam juntos para o
+ * dia escolhido), o lugar, a foto e as acomodações. A diretoria escolhe o
+ * primeiro check-in e muda só o que for diferente.
  */
 export default function NovaTemporadaPage() {
   const router = useRouter();
@@ -41,6 +45,12 @@ export default function NovaTemporadaPage() {
 
   const base = anterior.data;
   const inicial = useMemo(() => estadoInicial(base), [base]);
+  const palavras = palavrasDaTemporada(inicial.unidades.map((u) => u.tipo));
+  // O que mais veio da anterior, se ela tinha: "os avisos e o formulário da reserva".
+  const tambem = [
+    inicial.avisos.trim() ? 'os avisos' : null,
+    ehFormularioPadrao(inicial.formulario) ? null : 'o formulário da reserva',
+  ].filter(Boolean).join(' e ');
 
   const criar = useMutation({
     mutationFn: async ({ payload, foto }: { payload: TemporadaPayload; foto: AcaoDaFoto }) => {
@@ -68,7 +78,7 @@ export default function NovaTemporadaPage() {
   const carregando = carregandoUsuario || campanhas.isLoading || (!!ultima && anterior.isLoading);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 xl:max-w-[1500px]">
       <CabecalhoDaTemporada voltarHref="/colonia-admin" migalha="Colônia de Férias" titulo="Nova temporada" />
 
       {carregando ? (
@@ -87,9 +97,9 @@ export default function NovaTemporadaPage() {
             <div className="flex items-start gap-2.5 rounded-xl border border-brand-200 bg-brand-50/60 p-3 text-sm dark:border-brand-900/50 dark:bg-brand-900/20">
               <History className="mt-0.5 h-4 w-4 shrink-0 text-brand-800 dark:text-brand-400" />
               <p>
-                Já veio com o que valeu na <strong>{base.temporada.nome}</strong>: o lugar, a foto e
-                os {base.unidades.length} {plural(base.temporada.unidadeNome || 'Quarto', base.unidades.length)}.
-                Escolha a data e mude só o que for diferente.
+                Já veio igual à <strong>{base.temporada.nome}</strong>: os mesmos lotes e horários, o lugar, a foto,
+                {' '}{palavras.os} {contar(inicial.unidades.length, palavras)}{tambem ? ` e ${tambem}` : ''}.
+                Escolha o dia do primeiro check-in e mude só o que for diferente.
               </p>
             </div>
           )}
@@ -114,7 +124,9 @@ function ultimaMontada(lista: CampanhaResumo[]): CampanhaResumo | undefined {
 
 function estadoInicial(cfg: ConfiguracaoTemporada | undefined): EstadoInicial {
   const t = cfg?.temporada;
-  const unidades = cfg?.unidades.length ? cfg.unidades : DESENHO_JULHO;
+  const unidades = cfg?.unidades.length
+    ? cfg.unidades.map((u) => unidadeDaConfiguracao(u, t ?? {}))
+    : DESENHO_JULHO;
   return {
     nome: '',
     slug: '',
@@ -124,10 +136,23 @@ function estadoInicial(cfg: ConfiguracaoTemporada | undefined): EstadoInicial {
     localMapaUrl: t?.localMapaUrl ?? '',
     unidadeNome: t?.unidadeNome || 'Quarto',
     estruturaUnidade: t?.estruturaUnidade ?? '',
-    // Temporada nova não herda trava nenhuma: a numeração recomeça do 1.
-    unidades: renumerar(unidades.map((u) => ({ numero: u.numero, climatizacao: u.climatizacao, modoReserva: u.modoReserva, travada: false }))),
-    periodos: [],
-    regra: { primeiroCheckin: '', ...regraDaAnterior(cfg?.periodos ?? []) },
+    // Temporada nova não herda trava nenhuma: a numeração recomeça do 1. Os
+    // nomes escritos à mão ("Apto 101") vêm junto — o lugar costuma ser o mesmo.
+    unidades: arrumarUnidades(unidades.map((u) => ({ ...u, travada: false }))),
+    // Os lotes da anterior, SEM id, número ou trava: são o molde. Andam juntos
+    // para o dia que a diretoria escolher (o 1º de julho entrou às 10h e o
+    // 1º da nova também entra, até alguém mudar).
+    periodos: cfg?.periodos.length
+      ? [...cfg.periodos]
+        .sort((a, b) => Date.parse(a.dataInicio) - Date.parse(b.dataInicio))
+        .map((p) => ({ dataInicio: p.dataInicio, dataFim: p.dataFim }))
+      : lotesPadrao(),
+    origemDosLotes: cfg?.periodos.length ? t?.nome ?? null : null,
     fotoUrl: t?.fotoUrl ?? null,
+    // O "Bom saber" e o formulário costumam valer de novo (o lugar é o mesmo).
+    avisos: t?.avisos ?? '',
+    formulario: formularioDaTemporada(t?.formulario),
+    // A data do sorteio é da temporada anterior: a nova não herda.
+    dataSorteio: null,
   };
 }

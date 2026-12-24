@@ -5,7 +5,7 @@ import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { X, Loader2, AlertTriangle, UserPlus, Search, Snowflake, Fan } from 'lucide-react';
+import { X, Loader2, AlertTriangle, UserPlus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -21,10 +21,23 @@ import {
   buscarFiliados,
   FiliadoBusca,
   QuartoDisp,
+  type ApresentacaoTemporada,
 } from '@/lib/colonia';
+import { acomodacaoDe, normalizarTexto, rotuloCurto, type DescricaoDaUnidade } from '@/lib/colonia-temporada';
+import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } from '@/components/colonia/comodidades';
 import { V } from '@/lib/vocabulario';
 
 type QuartoPainel = QuartoDisp & { ocupado: boolean };
+
+/** A palavrinha embaixo do botão: "Ar", "Vent." ou o primeiro item do que tem. */
+function rotuloMinimo(d: DescricaoDaUnidade): string {
+  const c = d.comodidades[0];
+  if (!c) return d.tipo;
+  const n = normalizarTexto(c);
+  if (n === 'ar condicionado') return 'Ar';
+  if (n === 'ventilador') return 'Vent.';
+  return c;
+}
 
 const schema = z.object({
   nomeCompleto: z.string().min(3, 'Informe o nome'),
@@ -48,7 +61,7 @@ export function AlocarManualModal({
   loteNumero,
   quartos,
   sorteioInscritos,
-  unidade = 'Quarto',
+  temporada,
   onClose,
   onSuccess,
 }: {
@@ -56,8 +69,8 @@ export function AlocarManualModal({
   loteNumero: number;
   quartos: QuartoPainel[];
   sorteioInscritos: number;
-  /** "Quarto", "Chalé"… — o nome da acomodação na temporada. */
-  unidade?: string;
+  /** Para dizer o que cada acomodação é quando a API anterior não manda (janela de troca). */
+  temporada?: Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -71,6 +84,9 @@ export function AlocarManualModal({
   const ehSorteio = (q: QuartoDisp) => q.modoReserva === 'SORTEIO_OU_MANUAL';
   const sorteioBloqueado = sorteioInscritos > 0;
   const quartosOrdenados = useMemo(() => [...quartos].sort((a, b) => a.numero - b.numero), [quartos]);
+  const descrever = (q: QuartoDisp) => acomodacaoDe(q, temporada);
+  // Tipos misturados: o ícone diz o tipo. Todos iguais (julho): diz o que distingue — ar ou ventilador.
+  const variosTipos = new Set(quartos.map((q) => normalizarTexto(descrever(q).tipo))).size > 1;
   const [quartoId, setQuartoId] = useState<string>(() => {
     const livre = [...quartos]
       .sort((a, b) => a.numero - b.numero)
@@ -78,9 +94,10 @@ export function AlocarManualModal({
     return livre?.id ?? '';
   });
   const quartoSel = quartos.find((q) => q.id === quartoId);
+  const descricaoSel = quartoSel ? descrever(quartoSel) : null;
   const selDeSorteio = !!quartoSel && ehSorteio(quartoSel);
   const vagasDeSorteio = quartosOrdenados.filter(ehSorteio);
-  const nomeDasVagas = vagasDeSorteio.length === 1 ? `O ${unidade} ${vagasDeSorteio[0].numero}` : `As vagas de sorteio`;
+  const nomeDasVagas = vagasDeSorteio.length === 1 ? descrever(vagasDeSorteio[0]).nome : 'As vagas de sorteio';
 
   const { register, control, watch, setValue, handleSubmit, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -126,7 +143,7 @@ export function AlocarManualModal({
 
   async function onSubmit(d: FormData) {
     if (!quartoId) {
-      toast.error(`Escolha o ${unidade.toLowerCase()} da alocação.`);
+      toast.error('Escolha a acomodação da alocação.');
       return;
     }
     setEnviando(true);
@@ -148,7 +165,7 @@ export function AlocarManualModal({
         aceiteTermoNoShow: true,
         consentimentoLgpd: true,
       });
-      toast.success(`Alocação manual realizada (${unidade} ${quartoSel?.numero}).`);
+      toast.success(`Alocação manual realizada (${descricaoSel?.nome ?? 'acomodação escolhida'}).`);
       onSuccess();
     } catch (e: any) {
       toast.error(e?.response?.data?.message ?? 'Não foi possível alocar.');
@@ -182,22 +199,27 @@ export function AlocarManualModal({
         <form onSubmit={handleSubmit(onSubmit)} className="flex-1 space-y-4 overflow-y-auto p-5">
           {/* Seletor da acomodação */}
           <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">{unidade} de destino *</label>
+            <label className="text-xs font-medium text-muted-foreground">Acomodação de destino *</label>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
               {quartosOrdenados.map((q) => {
-                const ar = q.climatizacao === 'AR_CONDICIONADO';
+                const d = descrever(q);
                 const ativo = q.id === quartoId;
                 const travaSorteio = ehSorteio(q) && sorteioBloqueado;
                 const desabilitado = q.ocupado || travaSorteio;
+                const Icone = variosTipos || !d.comodidades[0] ? iconeDoTipo(d.tipo) : iconeDaComodidade(d.comodidades[0]);
+                const ar = d.comodidades.some((c) => normalizarTexto(c) === 'ar condicionado');
+                const oQueTem = d.comodidades.length ? ` — ${d.comodidades.join(', ')}` : '';
                 return (
                   <button
                     key={q.id}
                     type="button"
                     disabled={desabilitado}
                     onClick={() => setQuartoId(q.id)}
-                    title={q.ocupado ? 'Ocupado' : travaSorteio ? 'Sorteio público em andamento' : `${ar ? 'Ar-condicionado' : 'Ventilador'}${ehSorteio(q) ? ' · vaga do sorteio' : ''}`}
+                    aria-pressed={ativo}
+                    aria-label={`${d.nome}${oQueTem}${q.ocupado ? ' (ocupado)' : ehSorteio(q) ? ' (vaga do sorteio)' : ''}`}
+                    title={q.ocupado ? `${d.nome}: ocupado` : travaSorteio ? `${d.nome}: sorteio público em andamento` : `${d.nome}${oQueTem}${ehSorteio(q) ? ' · vaga do sorteio' : ''}`}
                     className={cn(
-                      'flex flex-col items-center gap-1 rounded-lg border p-2 text-xs transition-colors',
+                      'flex min-w-0 flex-col items-center gap-1 rounded-lg border p-2 text-xs transition-colors',
                       desabilitado
                         ? 'cursor-not-allowed border-input opacity-40'
                         : ativo
@@ -205,15 +227,21 @@ export function AlocarManualModal({
                           : 'border-input hover:border-brand-600',
                     )}
                   >
-                    {ar
-                      ? <Snowflake className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                      : <Fan className="h-4 w-4 text-brand-600 dark:text-brand-400" />}
-                    <span className="font-bold">{unidade.charAt(0)}{q.numero}</span>
-                    <span className="text-[9px] text-muted-foreground">{q.ocupado ? 'ocupado' : travaSorteio ? 'sorteio' : ehSorteio(q) ? 'sorteio' : ar ? 'Ar' : 'Vent.'}</span>
+                    <Icone className={cn('h-4 w-4', !variosTipos && ar ? 'text-sky-600 dark:text-sky-400' : 'text-brand-600 dark:text-brand-400')} />
+                    <span className="font-bold">{rotuloCurto(d.nome)}</span>
+                    <span className="max-w-full truncate text-[9px] text-muted-foreground">{q.ocupado ? 'ocupado' : ehSorteio(q) ? 'sorteio' : rotuloMinimo(d)}</span>
                   </button>
                 );
               })}
             </div>
+            {/* O nome inteiro e o que tem: o botão só cabe "C2" */}
+            {descricaoSel && (
+              <div className="mt-2 space-y-1.5 rounded-lg bg-muted/50 p-2.5">
+                <p className="text-sm font-semibold">{descricaoSel.nome}</p>
+                <ChipsDeComodidades comodidades={descricaoSel.comodidades} pequeno />
+                <LinhaDasCamas d={descricaoSel} />
+              </div>
+            )}
           </div>
 
           {/* Vaga de sorteio indisponível: já há inscritos no sorteio público (não pode furar a fila) */}
@@ -232,7 +260,7 @@ export function AlocarManualModal({
           {selDeSorteio && !sorteioBloqueado && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-              <span><strong>Aviso:</strong> o {unidade} {quartoSel?.numero} é a vaga do sorteio — alocar nele {vagasDeSorteio.length === 1 ? 'encerra' : 'tira uma vaga d'}o sorteio público deste lote.</span>
+              <span><strong>Aviso:</strong> {descricaoSel?.nome} é vaga do sorteio — alocar aqui {vagasDeSorteio.length === 1 ? 'encerra' : 'tira uma vaga d'}o sorteio público deste lote.</span>
             </div>
           )}
 
@@ -302,7 +330,7 @@ export function AlocarManualModal({
 
           <Button type="submit" className="w-full" disabled={enviando || !quartoId}>
             {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
-            {quartoSel ? `Confirmar alocação no ${unidade} ${quartoSel.numero}` : 'Confirmar alocação'}
+            {descricaoSel ? `Confirmar alocação (${descricaoSel.nome})` : 'Confirmar alocação'}
           </Button>
         </form>
       </div>

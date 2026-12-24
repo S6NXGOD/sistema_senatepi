@@ -3,9 +3,9 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Snowflake, Fan, Ticket, Phone, AlertTriangle, Sun, Waves,
+  Ticket, Phone, AlertTriangle, Sun, Waves,
   UserCheck, UserX, ArrowRight, ArrowLeft, CalendarCheck2, CalendarX2, Clock, Ban, Sparkles,
-  BedDouble, MapPin, Clock3, Instagram, X, Navigation, Eye, Check,
+  MapPin, Clock3, Instagram, X, Navigation, Eye, Check, Info, CalendarRange,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Logo } from '@/components/logo';
@@ -15,19 +15,49 @@ import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  getDisponibilidade, getPrevia, partesData, fraseDaEstrutura, SECRETARIA, AVISO_NOSHOW_24H,
-  ApresentacaoTemporada, LocalTemporada, LoteDisp, QuartoDisp,
+  getDisponibilidade, getPrevia, partesData, SECRETARIA, AVISO_NOSHOW_24H,
+  ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
 } from '@/lib/colonia';
-import { noitesEntre, rotuloNoites, tituloDoSorteio, vagasDeSorteio } from '@/lib/colonia-temporada';
+import {
+  acomodacaoDe, contar, noitesEntre, opcoesDeAcomodacao, palavrasDaTemporada, rotuloNoites, tituloDoSorteio,
+  vagasDeSorteio, type OpcaoDeAcomodacao,
+} from '@/lib/colonia-temporada';
 import { CheckoutModal, TipoCheckout } from '@/components/colonia/checkout-modal';
+import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } from '@/components/colonia/comodidades';
 import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
 
 const WHATSAPP_MSG = `Olá! Gostaria de saber mais informações sobre como me filiar ao ${tenant.sigla}.`;
 const WHATSAPP_URL = `https://wa.me/${SECRETARIA.whatsappNumero}?text=${encodeURIComponent(WHATSAPP_MSG)}`;
 
-function primeiroDisponivel(quartos: QuartoDisp[], clim: 'AR_CONDICIONADO' | 'VENTILADOR') {
-  return quartos.find((q) => q.climatizacao === clim && q.modoReserva === 'RESERVA_DIRETA' && q.disponivel);
+export type Opcao = OpcaoDeAcomodacao<QuartoDisp>;
+
+/** As opções que o filiado escolhe num lote ("Chalé com ar"), na ordem do menor número. */
+export function opcoesDoLote(quartos: QuartoDisp[], temporada: ApresentacaoTemporada): Opcao[] {
+  return opcoesDeAcomodacao(quartos, (q) => acomodacaoDe(q, temporada));
+}
+
+/**
+ * Como o comprovante diz a vaga de quem entra na fila: "Quarto 6
+ * (Ventilador)" quando é uma só; "um dos 2 chalés do sorteio" quando são várias.
+ */
+export function vagaDoSorteioDe(data: Disponibilidade | undefined): string | null {
+  const temporada = data?.temporada;
+  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos), (q) => acomodacaoDe(q, temporada));
+  if (!tituloDoSorteio(vagas)) return null;
+  if (vagas.length === 1)
+    return `${vagas[0].nome}${vagas[0].comodidades.length ? ` (${vagas[0].comodidades.slice(0, 2).join(', ')})` : ''}`;
+  const p = palavrasDaTemporada(vagas.map((v) => v.tipo));
+  return `${p.um} d${p.os} ${contar(vagas.length, p)} do sorteio`;
+}
+
+/** O que o filiado tocou num lote: a opção a reservar (ou a fila do sorteio). */
+export interface Escolha {
+  lote: LoteDisp['lote'];
+  tipo: TipoCheckout;
+  quarto?: QuartoDisp;
+  opcao?: Opcao;
+  quartosDoLote: QuartoDisp[];
 }
 
 /** Glifo oficial do WhatsApp (inline para respeitar CSP e permitir cor via currentColor). */
@@ -48,7 +78,7 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
   const qc = useQueryClient();
   const [etapa, setEtapa] = useState<'gate' | 'vitrine'>(previa ? 'vitrine' : 'gate');
   const [naoFiliado, setNaoFiliado] = useState(false);
-  const [checkout, setCheckout] = useState<{ lote: LoteDisp['lote']; tipo: TipoCheckout; quarto?: QuartoDisp } | null>(null);
+  const [checkout, setCheckout] = useState<Escolha | null>(null);
 
   const { data, isLoading, error } = useQuery({
     // Cabeça literal: a prévia é a mesma vitrine, só muda de onde vem.
@@ -61,38 +91,18 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
   const status = (error as any)?.response?.status;
   const indisponivel = status === 403 || status === 404;
   const temporada = data?.temporada;
-  const unidade = temporada?.unidadeNome || 'Quarto';
-  // As vagas de sorteio da temporada (julho: o quarto 6). Nenhuma → sem sorteio na página.
-  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos));
-  const tituloSorteio = tituloDoSorteio(vagas, unidade);
-  // Como o comprovante diz a vaga de quem entra na fila: "Chalé 6 (Ventilador)"
-  // quando é uma só; "um dos 2 chalés do sorteio" quando são várias.
-  const vagaDoSorteio = !tituloSorteio
-    ? null
-    : vagas.length === 1
-      ? tituloSorteio.replace(/^Sorteio do /, '')
-      : `um dos ${tituloSorteio.replace(/^Sorteio de /, '')} do sorteio`;
 
-  function escolher(l: LoteDisp, tipo: TipoCheckout, quarto?: QuartoDisp) {
+  function escolher(e: Escolha) {
     if (previa) {
       toast.info('Isto é a prévia: as reservas abrem quando o link da temporada for ativado.');
       return;
     }
-    setCheckout({ lote: l.lote, tipo, quarto });
+    setCheckout(e);
   }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-brand-50/60 via-background to-background dark:from-brand-900/10">
-      {/* Topo */}
-      <header className="sticky top-0 z-30 border-b bg-card/80 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Logo orientation="horizontal" variant="auto" className="h-9" />
-            <span className="hidden text-sm font-medium text-muted-foreground sm:inline">· Colônia de Férias</span>
-          </div>
-          <ThemeToggle />
-        </div>
-      </header>
+      <CabecalhoDaColonia />
 
       {previa && (
         <div className="border-b border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/60 dark:text-amber-200">
@@ -174,49 +184,11 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
             )}
 
             {data && (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    {!previa && (
-                      <Button variant="ghost" size="icon" onClick={() => setEtapa('gate')} aria-label="Voltar" title="Voltar">
-                        <ArrowLeft className="h-5 w-5" />
-                      </Button>
-                    )}
-                    <div className="min-w-0">
-                      <h1 className="break-words text-xl font-bold sm:text-2xl">{data.temporada.nome}</h1>
-                      <p className="text-sm text-muted-foreground">Escolha um lote e reserve seu {unidade.toLowerCase()}</p>
-                    </div>
-                  </div>
-                  {data.temporada.status !== 'INATIVA' && (
-                    <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">
-                      Reservas abertas
-                    </Badge>
-                  )}
-                </div>
-
-                {/* Onde fica: foto, cidade, o que tem por perto e o mapa — da temporada */}
-                <LocalizacaoCard local={data.temporada.local} />
-
-                {/* Aviso do prazo de cancelamento (Termo de No-Show) */}
-                <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-                  <Clock className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span><strong>Importante:</strong> {AVISO_NOSHOW_24H}</span>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {data.lotes.map((l) => (
-                    <LoteCard
-                      key={l.lote.id}
-                      l={l}
-                      temporada={data.temporada}
-                      onEscolher={(tipo, quarto) => escolher(l, tipo, quarto)}
-                    />
-                  ))}
-                </div>
-
-                {/* Sorteio — float fechável no rodapé (some após a data; só se a temporada tem sorteio) */}
-                {tituloSorteio && <SorteioFloat titulo={tituloSorteio} dataSorteio={data.temporada.dataSorteio} />}
-              </>
+              <VitrineDaColonia
+                data={data}
+                onEscolher={escolher}
+                onVoltar={previa ? undefined : () => setEtapa('gate')}
+              />
             )}
           </div>
         )}
@@ -285,15 +257,115 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
           slug={data.temporada.slug}
           campanha={data.temporada.nome}
           temporada={data.temporada}
-          vagaDoSorteio={vagaDoSorteio}
+          vagaDoSorteio={vagaDoSorteioDe(data)}
           lote={checkout.lote}
           tipo={checkout.tipo}
           quarto={checkout.quarto}
+          opcao={checkout.opcao}
+          quartosDoLote={checkout.quartosDoLote}
           onClose={() => setCheckout(null)}
           onReservado={() => qc.invalidateQueries({ queryKey: ['colonia-disponibilidade'] })}
         />
       )}
     </div>
+  );
+}
+
+/** O topo da página da colônia: a logo da casa e o claro/escuro. */
+export function CabecalhoDaColonia() {
+  return (
+    <header className="sticky top-0 z-30 border-b bg-card/80 backdrop-blur">
+      <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+        <div className="flex items-center gap-2">
+          <Logo orientation="horizontal" variant="auto" className="h-9" />
+          <span className="hidden text-sm font-medium text-muted-foreground sm:inline">· Colônia de Férias</span>
+        </div>
+        <ThemeToggle />
+      </div>
+    </header>
+  );
+}
+
+/**
+ * A VITRINE — o que o filiado vê depois de dizer que é filiado: o nome da
+ * temporada, onde fica, as acomodações, o "Bom saber", os lotes e o sorteio.
+ * A MESMA peça para a página real, para a prévia de uma temporada salva e
+ * para a prévia AO VIVO da configuração (24/12/2026) — "prévia lê a mesma
+ * regra": a diretoria confere exatamente o que vai ao ar.
+ */
+export function VitrineDaColonia({ data, onEscolher, onVoltar, semDatas = false }: {
+  data: Disponibilidade;
+  onEscolher: (e: Escolha) => void;
+  onVoltar?: () => void;
+  /** Prévia ao vivo antes de escolher o 1º check-in: os lotes ainda não existem. */
+  semDatas?: boolean;
+}) {
+  const temporada = data.temporada;
+  // A lista de acomodações é a mesma em todos os lotes: a do primeiro descreve a temporada.
+  const opcoes = opcoesDoLote(data.lotes[0]?.quartos ?? [], temporada);
+  // "seu chalé" quando todas são chalés; "sua acomodação" quando os tipos se misturam.
+  const palavras = palavrasDaTemporada(opcoes.map((o) => o.tipo));
+  // As vagas de sorteio da temporada (julho: o quarto 6). Nenhuma → sem sorteio na página.
+  const vagas = vagasDeSorteio(data.lotes.flatMap((l) => l.quartos), (q) => acomodacaoDe(q, temporada));
+  const tituloSorteio = tituloDoSorteio(vagas);
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {onVoltar && (
+            <Button variant="ghost" size="icon" onClick={onVoltar} aria-label="Voltar" title="Voltar">
+              <ArrowLeft className="h-5 w-5" />
+            </Button>
+          )}
+          <div className="min-w-0">
+            <h1 className="break-words text-xl font-bold sm:text-2xl">{temporada.nome || 'Nova temporada'}</h1>
+            <p className="text-sm text-muted-foreground">Escolha um lote e reserve {palavras.seu} {palavras.singular}</p>
+          </div>
+        </div>
+        {temporada.status !== 'INATIVA' && (
+          <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">
+            Reservas abertas
+          </Badge>
+        )}
+      </div>
+
+      {/* Onde fica: foto, cidade, o que tem por perto e o mapa — da temporada */}
+      <LocalizacaoCard local={temporada.local} />
+
+      {/* As acomodações: o que cada opção tem, antes de escolher o lote */}
+      <AcomodacoesCard opcoes={opcoes} />
+
+      {/* Bom saber antes de ir — o que a diretoria escreveu (24/12/2026) */}
+      <BomSaberCard avisos={temporada.avisos ?? []} />
+
+      {/* Aviso do prazo de cancelamento (Termo de No-Show) */}
+      <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+        <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+        <span><strong>Importante:</strong> {AVISO_NOSHOW_24H}</span>
+      </div>
+
+      {semDatas ? (
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+          <CalendarRange className="h-6 w-6" />
+          <p>Os lotes aparecem aqui quando você escolher o dia do primeiro check-in.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {data.lotes.map((l) => (
+            <LoteCard
+              key={l.lote.id}
+              l={l}
+              temporada={temporada}
+              onEscolher={(tipo, quarto, opcao) => onEscolher({ lote: l.lote, tipo, quarto, opcao, quartosDoLote: l.quartos })}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Sorteio — float fechável no rodapé (some após a data; só se a temporada tem sorteio) */}
+      {tituloSorteio && <SorteioFloat titulo={tituloSorteio} dataSorteio={temporada.dataSorteio} />}
+    </>
   );
 }
 
@@ -304,19 +376,15 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
 function LoteCard({ l, temporada, onEscolher }: {
   l: LoteDisp;
   temporada: ApresentacaoTemporada;
-  onEscolher: (tipo: TipoCheckout, quarto?: QuartoDisp) => void;
+  onEscolher: (tipo: TipoCheckout, quarto?: QuartoDisp, opcao?: Opcao) => void;
 }) {
-  const unidade = temporada.unidadeNome || 'Quarto';
-  const arQuarto = primeiroDisponivel(l.quartos, 'AR_CONDICIONADO');
-  const ventQuarto = primeiroDisponivel(l.quartos, 'VENTILADOR');
   const ini = partesData(l.lote.dataInicio);
   const fim = partesData(l.lote.dataFim);
   const vagasDiretas = l.quartos.filter((q) => q.disponivel).length;
-  // Categoria que a temporada não tem não aparece — "esgotado" é só para o que acabou.
-  const temAr = l.quartos.some((q) => q.climatizacao === 'AR_CONDICIONADO' && q.modoReserva === 'RESERVA_DIRETA');
-  const temVent = l.quartos.some((q) => q.climatizacao === 'VENTILADOR' && q.modoReserva === 'RESERVA_DIRETA');
+  // Um botão por opção que se reserva direto. Opção só de sorteio não tem
+  // botão — o sorteio tem o dele. "Esgotado" é só para o que acabou.
+  const opcoes = opcoesDoLote(l.quartos, temporada).filter((o) => o.unidades.some((q) => q.modoReserva === 'RESERVA_DIRETA'));
   const noites = noitesEntre(l.lote.dataInicio, l.lote.dataFim);
-  const estrutura = fraseDaEstrutura(temporada);
 
   return (
     <Card className="flex flex-col overflow-hidden">
@@ -357,17 +425,23 @@ function LoteCard({ l, temporada, onEscolher }: {
           </div>
         ) : (
           <>
-            {temAr && (l.arDisponivel ? (
-              <AcaoBtn Icon={Snowflake} texto={`Reservar ${unidade} com Ar-condicionado`} onClick={() => arQuarto && onEscolher('AR', arQuarto)} />
-            ) : (
-              <LinhaEsgotada Icon={Snowflake} texto="Ar-condicionado esgotado" />
-            ))}
-
-            {temVent && (l.ventiladorDiretoDisponivel ? (
-              <AcaoBtn Icon={Fan} texto={`Reservar ${unidade} com Ventilador`} variant="secondary" onClick={() => ventQuarto && onEscolher('VENTILADOR', ventQuarto)} />
-            ) : (
-              <LinhaEsgotada Icon={Fan} texto="Ventilador esgotado" />
-            ))}
+            {opcoes.map((o, i) => {
+              // A primeira livre da opção; se outra pessoa a tomar no mesmo
+              // segundo, o servidor dá a próxima igual.
+              const livre = o.unidades.find((q) => q.modoReserva === 'RESERVA_DIRETA' && q.disponivel);
+              const Icone = o.destaque ? iconeDaComodidade(o.destaque) : iconeDoTipo(o.tipo);
+              return livre ? (
+                <AcaoBtn
+                  key={o.chave}
+                  Icon={Icone}
+                  texto={`Reservar ${o.titulo}`}
+                  variant={i === 0 ? 'default' : 'secondary'}
+                  onClick={() => onEscolher('RESERVA', livre, o)}
+                />
+              ) : (
+                <LinhaEsgotada key={o.chave} Icon={Icone} texto={`${o.titulo} — esgotado`} />
+              );
+            })}
 
             {l.sorteioHabilitado && (
               <AcaoBtn
@@ -378,13 +452,6 @@ function LoteCard({ l, temporada, onEscolher }: {
               />
             )}
           </>
-        )}
-
-        {/* O que tem em cada acomodação (da temporada) */}
-        {estrutura && (
-          <p className="flex items-start gap-1 pt-1 text-[11px] leading-snug text-muted-foreground">
-            <BedDouble className="mt-0.5 h-3 w-3 shrink-0" /> {estrutura}
-          </p>
         )}
       </CardContent>
     </Card>
@@ -437,6 +504,75 @@ function StatusBadge({ l }: { l: LoteDisp }) {
   if (l.sorteioHabilitado)
     return <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">Sorteio aberto</Badge>;
   return <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">Disponível</Badge>;
+}
+
+// ---------------------------------------------------------------------------
+// As acomodações (24/12/2026): o que cada opção tem, uma vez só, no alto —
+// e não repetido em cada lote. Antes era uma frase ("Estrutura do Quarto…")
+// igual para todos; com quartos, apartamentos e chalés juntos, cada opção diz
+// o que tem, quantas pessoas cabem e as camas.
+// ---------------------------------------------------------------------------
+
+function AcomodacoesCard({ opcoes }: { opcoes: Opcao[] }) {
+  if (opcoes.length === 0) return null;
+  return (
+    <section aria-labelledby="titulo-acomodacoes" className="space-y-3">
+      <h2 id="titulo-acomodacoes" className="text-lg font-bold">
+        {opcoes.length === 1 ? 'A acomodação' : 'As acomodações'}
+      </h2>
+      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {opcoes.map((o) => {
+          const Icone = iconeDoTipo(o.tipo);
+          const n = o.unidades.length;
+          const palavras = palavrasDaTemporada([o.tipo]);
+          return (
+            <li key={o.chave} className="flex flex-col gap-2.5 rounded-xl border bg-card p-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-800 dark:bg-brand-900/30 dark:text-brand-400">
+                  <Icone className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-semibold leading-tight">{o.titulo}</h3>
+                  <p className="text-xs text-muted-foreground">
+                    {contar(n, palavras)} em cada lote
+                    {o.sorteio > 0 && (o.sorteio === n ? ', por sorteio' : `, ${o.sorteio} por sorteio`)}
+                  </p>
+                </div>
+              </div>
+              <ChipsDeComodidades comodidades={o.comodidades} pequeno />
+              <LinhaDasCamas d={o} />
+              {o.detalhe && <p className="text-xs italic text-foreground/80">{o.detalhe}</p>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bom saber antes de ir (24/12/2026): as regras e dicas da temporada, que
+// antes iam por WhatsApp depois da reserva ("leve roupa de cama"). Também
+// saem no comprovante.
+// ---------------------------------------------------------------------------
+
+function BomSaberCard({ avisos }: { avisos: readonly string[] }) {
+  if (avisos.length === 0) return null;
+  return (
+    <section aria-labelledby="titulo-bom-saber" className="rounded-xl border bg-card p-4 sm:p-5">
+      <h2 id="titulo-bom-saber" className="flex items-center gap-2 text-lg font-bold">
+        <Info className="h-5 w-5 text-brand-700 dark:text-brand-400" /> Bom saber antes de ir
+      </h2>
+      <ul className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+        {avisos.map((a) => (
+          <li key={a} className="flex items-start gap-2">
+            <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand-700 dark:text-brand-400" />
+            <span>{a}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 // ---------------------------------------------------------------------------

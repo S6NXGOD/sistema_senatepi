@@ -29,10 +29,27 @@ import {
   CreateReservaDiretaDto,
   EntrarSorteioDto,
 } from './dto/colonia.dto';
-import { destaquesDoTexto, embaralhar, estadoDoLote } from './colonia-regras';
+import {
+  FormularioDaTemporada, RespostaGravada, colunasDasPerguntas, descricaoDaUnidade, destaquesDoTexto, embaralhar,
+  estadoDoLote, faltaNoCheckout, formularioDaTemporada, outraDaMesmaOpcao, respostasDoCheckout, respostasGravadas,
+  valoresDoCheckout,
+} from './colonia-regras';
 import { tenant } from '../../tenant/tenant.config';
 
 type Tx = Prisma.TransactionClient;
+
+/**
+ * A acomodação pedida acabou de ser tomada por outra pessoa. Dentro da
+ * reserva direta vira "tente a próxima igual"; fora dela, a mensagem de sempre.
+ */
+class VagaTomada extends ConflictException {
+  constructor() {
+    super('Esta acomodação acabou de ser reservada por outra pessoa neste lote. Atualize a página e escolha outra.');
+  }
+}
+
+/** Quantas vezes a reserva troca de acomodação (da mesma opção) antes de desistir. */
+const TROCAS_NA_DISPUTA = 6;
 
 interface Ctx {
   ip?: string;
@@ -124,24 +141,50 @@ export class ColoniaService {
       throw new BadRequestException('É necessário o consentimento de tratamento de dados (LGPD).');
   }
 
-  private dadosCheckout(dto: CheckoutDto & { dataNascimento?: string }, ctx: Ctx) {
+  /**
+   * As colunas da reserva/inscrição. `formulario` é o da temporada no
+   * checkout público (o que ela não pergunta não é gravado); a alocação da
+   * diretoria passa null e grava o que vier.
+   */
+  private dadosCheckout(dto: CheckoutDto & { dataNascimento?: string }, ctx: Ctx, formulario: FormularioDaTemporada | null) {
+    const v = valoresDoCheckout(formulario, dto);
     return {
       nomeCompleto: dto.nomeCompleto.trim(),
       cpf: dto.cpf.replace(/\D/g, ''),
-      dataNascimento: dataCalendarioOuNulo(dto.dataNascimento) ?? null,
+      dataNascimento: dataCalendarioOuNulo(v.dataNascimento ?? undefined) ?? null,
       telefone: dto.telefone,
-      coren: dto.coren,
-      email: dto.email,
+      coren: v.coren,
+      email: v.email,
       formacao: dto.formacao as FormacaoColonia,
-      localTrabalho1: dto.localTrabalho1,
-      localTrabalho2: dto.localTrabalho2,
-      cidade: dto.cidade,
-      estado: dto.estado,
+      localTrabalho1: v.localTrabalho1,
+      localTrabalho2: v.localTrabalho2,
+      cidade: v.cidade,
+      estado: v.estado,
       aceiteTermoNoShow: dto.aceiteTermoNoShow,
       termoVersao: dto.termoVersao,
       consentimentoLgpd: dto.consentimentoLgpd,
       consentimentoEm: new Date(),
     };
+  }
+
+  /**
+   * O formulário da temporada aplicado ao checkout PÚBLICO: o que falta (pelo
+   * que a temporada pede) e as respostas às perguntas dela, conferidas. O
+   * DTO deixou os campos ajustáveis opcionais — a obrigação mora aqui.
+   */
+  private conferirFormulario(temporada: ColoniaTemporada, dto: CheckoutDto & { dataNascimento?: string }) {
+    const formulario = formularioDaTemporada(temporada.formulario);
+    const falta = faltaNoCheckout(formulario, dto);
+    if (falta) throw new BadRequestException(falta);
+    const r = respostasDoCheckout(formulario, dto.respostas);
+    if (r.erro !== null) throw new BadRequestException(r.erro);
+    return { formulario, respostas: r.respostas };
+  }
+
+  /** Respostas para gravar: vazio fica vazio (coluna nula), nunca uma lista vazia. */
+  private colunaDasRespostas(respostas: readonly RespostaGravada[] | Prisma.JsonValue | null | undefined) {
+    const lista = Array.isArray(respostas) ? respostas : [];
+    return lista.length ? { respostas: lista as unknown as Prisma.InputJsonValue } : {};
   }
 
   /** Auditoria de toda TENTATIVA de reserva (Marco Civil: data/hora + IP). */
@@ -210,6 +253,9 @@ export class ColoniaService {
       dataSorteio: t.dataSorteio,
       unidadeNome: t.unidadeNome || 'Quarto',
       estrutura: t.estruturaUnidade || null,
+      // "Bom saber antes de ir" e o formulário da reserva (24/12/2026).
+      avisos: destaquesDoTexto(t.avisos),
+      formulario: formularioDaTemporada(t.formulario),
       local: {
         nome: t.localNome || `Colônia de Férias do ${tenant.sigla}`,
         cidade: t.localCidade || null,
@@ -247,6 +293,8 @@ export class ColoniaService {
         numero: q.numero,
         climatizacao: q.climatizacao,
         modoReserva: q.modoReserva,
+        // O que ela é: tipo, nome, o que tem, lotação e camas (24/12/2026).
+        ...descricaoDaUnidade(q, temporada),
         disponivel: q.modoReserva === 'RESERVA_DIRETA' && !ocupados.has(q.id),
       }));
       const arDisponivel = quartosLote.some((q) => q.climatizacao === 'AR_CONDICIONADO' && q.disponivel);
@@ -276,49 +324,37 @@ export class ColoniaService {
   // Público — reserva direta (atômica)
   // ==========================================================================
 
+  /**
+   * Reserva direta. O filiado escolhe uma OPÇÃO ("Chalé com ar") e a tela
+   * manda a primeira acomodação livre dela. Na abertura, muita gente toca o
+   * mesmo botão no mesmo segundo — todos pedindo a mesma acomodação. Antes,
+   * só um ficava e os outros recebiam "acabou de ser reservada" com outras
+   * iguais livres no lote. Agora quem perde a disputa fica com a próxima
+   * livre da MESMA opção; a resposta diz qual (`quartoId`).
+   */
   async criarReservaDireta(dto: CreateReservaDiretaDto, ctx: Ctx) {
     this.validarConsentimento(dto);
     const cpf = dto.cpf.replace(/\D/g, '');
+    let quartoId = dto.quartoId;
     try {
-      const reserva = await this.prisma.$transaction(async (tx) => {
-        // Campanha precisa existir e estar ATIVA (validação do slug).
-        const temporada = await this.temporadaAtivaPorSlug(dto.slug, tx);
-        // Serializa concorrentes para ESTA vaga (lote+quarto)
-        await this.lock(tx, `reserva:${dto.loteId}:${dto.quartoId}`);
-
-        const lote = await tx.coloniaLote.findFirst({ where: { id: dto.loteId, temporadaId: temporada.id } });
-        if (!lote) throw new NotFoundException('Lote não encontrado nesta temporada.');
-        const quarto = await tx.coloniaQuarto.findUnique({ where: { id: dto.quartoId } });
-        if (!quarto || !quarto.ativo) throw new NotFoundException('Acomodação não encontrada.');
-        if (quarto.loteId !== dto.loteId)
-          throw new BadRequestException('Esta acomodação não pertence ao lote informado.');
-        if (quarto.modoReserva !== 'RESERVA_DIRETA')
-          throw new BadRequestException('Esta acomodação só é liberada por sorteio ou alocação da diretoria.');
-
-        await this.garantirCpfLivre(tx, temporada.id, cpf);
-        await this.garantirFiliadoNaoDesfiliado(tx, cpf);
-
-        const jaOcupado = await tx.coloniaReserva.findFirst({
-          where: { loteId: dto.loteId, quartoId: dto.quartoId, status: StatusReserva.CONFIRMADA },
-          select: { id: true },
-        });
-        if (jaOcupado) throw new ConflictException('Esta vaga acabou de ser reservada para este lote.');
-
-        return tx.coloniaReserva.create({
-          data: {
-            temporadaId: temporada.id,
-            loteId: dto.loteId,
-            quartoId: dto.quartoId,
-            origem: OrigemReserva.RESERVA_DIRETA,
-            ...this.dadosCheckout(dto, ctx),
-            ipConsentimento: ctx.ip,
-          },
-        });
-      });
+      const tentadas = new Set<string>();
+      let reserva: ColoniaReserva | null = null;
+      for (let troca = 0; !reserva; troca++) {
+        tentadas.add(quartoId);
+        try {
+          reserva = await this.reservarAcomodacao(dto, quartoId, cpf, ctx);
+        } catch (e) {
+          if (!(e instanceof VagaTomada) || troca >= TROCAS_NA_DISPUTA) throw e;
+          const outra = await this.outraLivreDaMesmaOpcao(dto.loteId, dto.quartoId, tentadas);
+          if (!outra) throw e;
+          quartoId = outra;
+        }
+      }
 
       // Marco Civil (Lei 12.965/2014): registro de data/hora + IP da requisição.
       await this.auditar(AcaoAuditoria.CREATE, `Reserva direta CONFIRMADA (lote ${dto.loteId})`, ctx, {
-        ok: true, reservaId: reserva.id, loteId: dto.loteId, quartoId: dto.quartoId, cpf,
+        ok: true, reservaId: reserva.id, loteId: dto.loteId, quartoId: reserva.quartoId, cpf,
+        ...(reserva.quartoId !== dto.quartoId ? { quartoPedido: dto.quartoId } : {}),
         ip: ctx.ip, em: new Date().toISOString(), marcoCivil: 'Lei 12.965/2014',
       });
       return reserva;
@@ -326,9 +362,73 @@ export class ColoniaService {
       const err = this.traduzir(e);
       await this.auditar(AcaoAuditoria.CREATE, `Reserva direta NEGADA: ${err.message}`, ctx, {
         ok: false, loteId: dto.loteId, quartoId: dto.quartoId, cpf,
+        ...(quartoId !== dto.quartoId ? { ultimaTentada: quartoId } : {}),
       });
       throw err;
     }
+  }
+
+  /** Uma tentativa: esta acomodação, numa transação, com a trava DELA. */
+  private reservarAcomodacao(dto: CreateReservaDiretaDto, quartoId: string, cpf: string, ctx: Ctx) {
+    return this.prisma.$transaction(async (tx) => {
+      // Campanha precisa existir e estar ATIVA (validação do slug).
+      const temporada = await this.temporadaAtivaPorSlug(dto.slug, tx);
+      // Serializa concorrentes para ESTA vaga (lote+quarto). Uma trava por
+      // transação: trocar de acomodação é OUTRA transação, sem chance de
+      // duas reservas esperarem uma pela outra.
+      await this.lock(tx, `reserva:${dto.loteId}:${quartoId}`);
+
+      const lote = await tx.coloniaLote.findFirst({ where: { id: dto.loteId, temporadaId: temporada.id } });
+      if (!lote) throw new NotFoundException('Lote não encontrado nesta temporada.');
+      const quarto = await tx.coloniaQuarto.findUnique({ where: { id: quartoId } });
+      if (!quarto || !quarto.ativo) throw new NotFoundException('Acomodação não encontrada.');
+      if (quarto.loteId !== dto.loteId)
+        throw new BadRequestException('Esta acomodação não pertence ao lote informado.');
+      if (quarto.modoReserva !== 'RESERVA_DIRETA')
+        throw new BadRequestException('Esta acomodação só é liberada por sorteio ou alocação da diretoria.');
+
+      const { formulario, respostas } = this.conferirFormulario(temporada, dto);
+      await this.garantirCpfLivre(tx, temporada.id, cpf);
+      await this.garantirFiliadoNaoDesfiliado(tx, cpf);
+
+      const jaOcupado = await tx.coloniaReserva.findFirst({
+        where: { loteId: dto.loteId, quartoId, status: StatusReserva.CONFIRMADA },
+        select: { id: true },
+      });
+      if (jaOcupado) throw new VagaTomada();
+
+      return tx.coloniaReserva.create({
+        data: {
+          temporadaId: temporada.id,
+          loteId: dto.loteId,
+          quartoId,
+          origem: OrigemReserva.RESERVA_DIRETA,
+          ...this.dadosCheckout(dto, ctx, formulario),
+          ...this.colunaDasRespostas(respostas),
+          ipConsentimento: ctx.ip,
+        },
+      });
+    });
+  }
+
+  /** A próxima livre da mesma opção da pedida, no mesmo lote (ou null). */
+  private async outraLivreDaMesmaOpcao(loteId: string, pedidaId: string, tentadas: ReadonlySet<string>) {
+    const lote = await this.prisma.coloniaLote.findUnique({
+      where: { id: loteId },
+      include: {
+        temporada: { select: { unidadeNome: true, estruturaUnidade: true } },
+        quartos: { where: { ativo: true } },
+      },
+    });
+    if (!lote) return null;
+    const ocupadas = await this.prisma.coloniaReserva.findMany({
+      where: { loteId, status: StatusReserva.CONFIRMADA },
+      select: { quartoId: true },
+    });
+    const outra = outraDaMesmaOpcao(
+      lote.quartos, pedidaId, new Set(ocupadas.map((o) => o.quartoId)), tentadas, lote.temporada,
+    );
+    return outra?.id ?? null;
   }
 
   // ==========================================================================
@@ -368,6 +468,7 @@ export class ColoniaService {
             'O sorteio deste lote ainda não abriu: ele abre quando as vagas de reserva direta acabam e ainda há vaga de sorteio livre.',
           );
 
+        const { formulario, respostas } = this.conferirFormulario(temporada, dto);
         await this.garantirCpfLivre(tx, temporada.id, cpf);
         await this.garantirFiliadoNaoDesfiliado(tx, cpf);
 
@@ -375,7 +476,8 @@ export class ColoniaService {
           data: {
             temporadaId: temporada.id,
             loteId: dto.loteId,
-            ...this.dadosCheckout(dto, ctx),
+            ...this.dadosCheckout(dto, ctx, formulario),
+            ...this.colunaDasRespostas(respostas),
             ipInscricao: ctx.ip,
           },
         });
@@ -445,7 +547,8 @@ export class ColoniaService {
           quartoId: quarto.id,
           origem: OrigemReserva.ALOCACAO_MANUAL,
           alocacaoManual: true,
-          ...this.dadosCheckout(dto, ctx),
+          // Ato da diretoria: grava o que vier, sem o formulário público.
+          ...this.dadosCheckout(dto, ctx, null),
           ipConsentimento: ctx.ip,
           criadaPor: ctx.userId,
         },
@@ -504,6 +607,8 @@ export class ColoniaService {
           consentimentoLgpd: s.consentimentoLgpd,
           consentimentoEm: s.consentimentoEm,
           ipConsentimento: s.ipInscricao,
+          // O que respondeu ao se inscrever vai junto (24/12/2026).
+          ...this.colunaDasRespostas(s.respostas),
           criadaPor: ctx.userId,
         },
       });
@@ -627,7 +732,11 @@ export class ColoniaService {
       const escolhidos = ordem.slice(0, livres.length);
       const restantes = ordem.slice(livres.length);
 
-      const criadas: { reserva: ColoniaReserva; quartoNumero: number }[] = [];
+      const temporada = await tx.coloniaTemporada.findUnique({
+        where: { id: lote.temporadaId },
+        select: { unidadeNome: true, estruturaUnidade: true },
+      });
+      const criadas: { reserva: ColoniaReserva; quartoNumero: number; quartoNome: string }[] = [];
       for (let i = 0; i < escolhidos.length; i++) {
         const escolhido = escolhidos[i];
         const vaga = livres[i];
@@ -652,6 +761,8 @@ export class ColoniaService {
             consentimentoLgpd: escolhido.consentimentoLgpd,
             consentimentoEm: escolhido.consentimentoEm,
             ipConsentimento: escolhido.ipInscricao,
+            // O que respondeu ao se inscrever vai junto (24/12/2026).
+            ...this.colunaDasRespostas(escolhido.respostas),
             criadaPor: ctx.userId,
           },
         });
@@ -659,7 +770,11 @@ export class ColoniaService {
           where: { id: escolhido.id },
           data: { status: StatusSorteioInscricao.SORTEADO, reservaId: novaReserva.id },
         });
-        criadas.push({ reserva: novaReserva, quartoNumero: vaga.numero });
+        criadas.push({
+          reserva: novaReserva,
+          quartoNumero: vaga.numero,
+          quartoNome: descricaoDaUnidade(vaga, temporada ?? {}).nome,
+        });
       }
       // Persiste a FILA DE SUPLENTES em ordem (posicaoSuplente 1..n): status
       // NAO_SORTEADO, mas ordenados para promoção automática caso a reserva de
@@ -688,7 +803,7 @@ export class ColoniaService {
     });
     const contemplados = vencedores.map((v, i) => ({
       nomeCompleto: v.nomeCompleto, cpf: v.cpf, coren: v.coren, formacao: v.formacao,
-      reservaId: reservas[i].reserva.id, quartoNumero: reservas[i].quartoNumero,
+      reservaId: reservas[i].reserva.id, quartoNumero: reservas[i].quartoNumero, quartoNome: reservas[i].quartoNome,
     }));
     return {
       // `vencedor` (o primeiro) fica para a tela anterior na janela de troca.
@@ -1081,7 +1196,7 @@ export class ColoniaService {
       }),
       this.prisma.coloniaReserva.findMany({
         where: { temporadaId: temporada.id, status: StatusReserva.CONFIRMADA },
-        include: { quarto: { select: { numero: true, climatizacao: true, modoReserva: true } } },
+        include: { quarto: true },
       }),
       this.prisma.coloniaSorteioInscricao.findMany({
         where: { temporadaId: temporada.id, status: StatusSorteioInscricao.INSCRITO },
@@ -1150,6 +1265,7 @@ export class ColoniaService {
         lote: { id: lote.id, numero: lote.numero, dataInicio: lote.dataInicio, dataFim: lote.dataFim },
         quartos: lote.quartos.map((q) => ({
           id: q.id, numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva,
+          ...descricaoDaUnidade(q, temporada),
           ocupado: ocupados.has(q.id),
         })),
         ocupacao: rLote
@@ -1158,6 +1274,8 @@ export class ColoniaService {
             reservaId: r.id,
             quartoNumero: r.quarto.numero,
             climatizacao: r.quarto.climatizacao,
+            // "Chalé 2 — Ar-condicionado, TV": o que a reserva ocupa (24/12/2026).
+            acomodacao: descricaoDaUnidade(r.quarto, temporada),
             origem: r.origem,
             alocacaoManual: r.alocacaoManual,
             nomeCompleto: r.nomeCompleto,
@@ -1171,6 +1289,7 @@ export class ColoniaService {
             cidade: r.cidade,
             estado: r.estado,
             createdAt: r.createdAt,
+            respostas: respostasGravadas(r.respostas),
             // Cadastro de filiado correspondente (CPF > nome único > candidatos).
             ...resolver(r.cpf, r.nomeCompleto),
             // Já sincronizou este registro com o cadastro? (trava re-atualização)
@@ -1183,6 +1302,7 @@ export class ColoniaService {
             formacao: i.formacao, telefone: i.telefone, email: i.email,
             localTrabalho1: i.localTrabalho1, localTrabalho2: i.localTrabalho2,
             cidade: i.cidade, estado: i.estado, createdAt: i.createdAt,
+            respostas: respostasGravadas(i.respostas),
             ...resolver(i.cpf, i.nomeCompleto),
             sincronizadoEm: i.filiadoSincronizadoEm,
           })),
@@ -1194,6 +1314,7 @@ export class ColoniaService {
             coren: s.coren, formacao: s.formacao, telefone: s.telefone, email: s.email,
             localTrabalho1: s.localTrabalho1, localTrabalho2: s.localTrabalho2,
             cidade: s.cidade, estado: s.estado, createdAt: s.createdAt,
+            respostas: respostasGravadas(s.respostas),
             ...resolver(s.cpf, s.nomeCompleto),
             sincronizadoEm: s.filiadoSincronizadoEm,
           })),
@@ -1226,7 +1347,7 @@ export class ColoniaService {
       this.prisma.coloniaReserva.findMany({
         where: { temporadaId: temporada.id },
         orderBy: [{ lote: { numero: 'asc' } }, { createdAt: 'asc' }],
-        include: { lote: { select: { numero: true } }, quarto: { select: { numero: true, climatizacao: true } } },
+        include: { lote: { select: { numero: true } }, quarto: true },
       }),
       this.prisma.coloniaSorteioInscricao.findMany({
         where: { temporadaId: temporada.id },
@@ -1235,7 +1356,7 @@ export class ColoniaService {
           lote: {
             select: {
               numero: true,
-              quartos: { where: { modoReserva: 'SORTEIO_OU_MANUAL' }, select: { numero: true, climatizacao: true } },
+              quartos: { where: { modoReserva: 'SORTEIO_OU_MANUAL' } },
             },
           },
         },
@@ -1246,32 +1367,51 @@ export class ColoniaService {
       const s = v === null || v === undefined ? '' : String(v);
       return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
+    // "Acomodacao" é o nome que a recepção usa ("Quarto 6", "Chalé 2") e
+    // "OQueTem" o que ela tem ("Ar-condicionado, TV") — antes, o número e
+    // AR_CONDICIONADO/VENTILADOR, que só o sistema entendia.
     const cols = [
-      'Tipo', 'Lote', 'Quarto', 'Categoria', 'Origem', 'Status', 'Nome', 'CPF', 'DataNascimento', 'COREN', 'Formacao',
+      'Tipo', 'Lote', 'Acomodacao', 'TipoAcomodacao', 'OQueTem', 'Origem', 'Status', 'Nome', 'CPF', 'DataNascimento', 'COREN', 'Formacao',
       'Telefone', 'Email', 'LocalTrabalho1', 'LocalTrabalho2', 'Cidade', 'Estado',
       'AceiteTermoNoShow', 'ConsentimentoLGPD', 'ConsentimentoEm', 'IP', 'CriadoEm',
     ];
+    // As perguntas da temporada, uma coluna cada, no FIM: quem já tem a
+    // planilha montada pela posição das colunas de sempre não perde nada.
+    const respostasDe = (x: { respostas: Prisma.JsonValue | null }) => respostasGravadas(x.respostas);
+    const perguntas = colunasDasPerguntas(
+      formularioDaTemporada(temporada.formulario),
+      [...reservas, ...inscritos].map(respostasDe),
+    );
+    const colunasDasRespostas = (x: { respostas: Prisma.JsonValue | null }) => {
+      const lista = respostasDe(x);
+      return perguntas.map((p) => lista.find((r) => r.id === p.id)?.resposta ?? '');
+    };
+    cols.push(...perguntas.map((p) => p.titulo));
     // Data de nascimento gravada em UTC (meia-noite) → exporta só a parte da data.
     const fmtNasc = (v?: Date | null) => (v ? v.toISOString().slice(0, 10) : '');
-    const linhas: string[] = [cols.join(';')];
+    const linhas: string[] = [cols.map(esc).join(';')];
 
+    const acomodacao = (q: Parameters<typeof descricaoDaUnidade>[0]) => descricaoDaUnidade(q, temporada);
     for (const r of reservas) {
+      const a = acomodacao(r.quarto);
       linhas.push([
-        'RESERVA', r.lote.numero, r.quarto.numero, r.quarto.climatizacao, r.origem, r.status,
+        'RESERVA', r.lote.numero, a.nome, a.tipo, a.comodidades.join(', '), r.origem, r.status,
         r.nomeCompleto, r.cpf, fmtNasc(r.dataNascimento), r.coren, r.formacao, r.telefone, r.email, r.localTrabalho1, r.localTrabalho2,
         r.cidade, r.estado, r.aceiteTermoNoShow ? 'Sim' : 'Nao', r.consentimentoLgpd ? 'Sim' : 'Nao',
         r.consentimentoEm?.toISOString() ?? '', r.ipConsentimento, r.createdAt.toISOString(),
+        ...colunasDasRespostas(r),
       ].map(esc).join(';'));
     }
     for (const i of inscritos) {
       // Uma vaga de sorteio no lote (julho de 2026: o quarto 6) → ela; mais de
       // uma → a acomodação só se define no sorteio, a coluna fica vazia.
-      const vaga = i.lote.quartos.length === 1 ? i.lote.quartos[0] : null;
+      const vaga = i.lote.quartos.length === 1 ? acomodacao(i.lote.quartos[0]) : null;
       linhas.push([
-        'INSCRICAO_SORTEIO', i.lote.numero, vaga?.numero ?? '', vaga?.climatizacao ?? '', 'SORTEIO', i.status,
+        'INSCRICAO_SORTEIO', i.lote.numero, vaga?.nome ?? '', vaga?.tipo ?? '', vaga?.comodidades.join(', ') ?? '', 'SORTEIO', i.status,
         i.nomeCompleto, i.cpf, fmtNasc(i.dataNascimento), i.coren, i.formacao, i.telefone, i.email, i.localTrabalho1, i.localTrabalho2,
         i.cidade, i.estado, i.aceiteTermoNoShow ? 'Sim' : 'Nao', i.consentimentoLgpd ? 'Sim' : 'Nao',
         i.consentimentoEm?.toISOString() ?? '', i.ipInscricao, i.createdAt.toISOString(),
+        ...colunasDasRespostas(i),
       ].map(esc).join(';'));
     }
 

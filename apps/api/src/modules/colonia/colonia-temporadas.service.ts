@@ -16,6 +16,12 @@ import {
   UnidadePedida,
   anoDaTemporada,
   anoEmTeresina,
+  climatizacaoDe,
+  descricaoDaUnidade,
+  ehFormularioPadrao,
+  errosDoFormulario,
+  formularioDaTemporada,
+  limparComodidades,
   planejarEstrutura,
   slugValido,
   urlDeMapaValida,
@@ -67,7 +73,12 @@ export class ColoniaTemporadasService {
    * cancelada também é registro (e apagar o lote a levaria junto).
    */
   private async estruturaAtual(db: Tx, temporadaId: string): Promise<EstruturaAtual> {
-    const [lotes, reservasPorLote, inscricoesPorLote, reservasPorUnidade, filaDoSorteio] = await Promise.all([
+    const [temporada, lotes, reservasPorLote, inscricoesPorLote, reservasPorUnidade, filaDoSorteio] = await Promise.all([
+      // O tipo e as camas das acomodações de julho de 2026 vêm da temporada.
+      db.coloniaTemporada.findUnique({
+        where: { id: temporadaId },
+        select: { unidadeNome: true, estruturaUnidade: true },
+      }),
       db.coloniaLote.findMany({
         where: { temporadaId },
         orderBy: { numero: 'asc' },
@@ -95,7 +106,13 @@ export class ColoniaTemporadasService {
     for (const l of lotes)
       for (const q of l.quartos)
         if (!unidades.has(q.numero))
-          unidades.set(q.numero, { numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva, historico: 0 });
+          unidades.set(q.numero, {
+            numero: q.numero,
+            climatizacao: q.climatizacao,
+            modoReserva: q.modoReserva,
+            descricao: descricaoDaUnidade(q, temporada ?? {}),
+            historico: 0,
+          });
     for (const r of reservasPorUnidade) {
       const u = unidades.get(r.quarto.numero);
       if (u) u.historico += 1;
@@ -137,6 +154,9 @@ export class ColoniaTemporadasService {
         fotoUrl: await this.colonia.urlDaFoto(t.localFoto),
         unidadeNome: t.unidadeNome || 'Quarto',
         estruturaUnidade: t.estruturaUnidade,
+        // O "Bom saber antes de ir" (texto, um por linha) e o formulário da reserva.
+        avisos: t.avisos,
+        formulario: formularioDaTemporada(t.formulario),
       },
       periodos: atual.lotes.map((l) => ({
         id: l.id,
@@ -147,8 +167,10 @@ export class ColoniaTemporadasService {
       })),
       unidades: atual.unidades.map((u) => ({
         numero: u.numero,
+        // A tela anterior lê o ar/ventilador (janela de troca do deploy).
         climatizacao: u.climatizacao,
         modoReserva: u.modoReserva,
+        ...u.descricao,
         travada: u.historico > 0 || (u.modoReserva === 'SORTEIO_OU_MANUAL' && atual.filaDoSorteio > 0),
       })),
       totais: { reservas, inscricoes, filaDoSorteio: atual.filaDoSorteio },
@@ -167,6 +189,8 @@ export class ColoniaTemporadasService {
     const mapa = limpo(dto.localMapaUrl);
     if (mapa && !urlDeMapaValida(mapa))
       throw new BadRequestException('O link do mapa precisa começar com https:// (copie o link do Google Maps).');
+    const errosForm = dto.formulario ? errosDoFormulario(dto.formulario) : [];
+    if (errosForm.length) throw new BadRequestException(errosForm);
     const outra = await this.prisma.coloniaTemporada.findUnique({ where: { slug }, select: { id: true, nome: true } });
     if (outra && outra.id !== idAtual)
       throw new ConflictException(`O link /colonia/${slug} já é da temporada "${outra.nome}". Escolha outro.`);
@@ -183,13 +207,51 @@ export class ColoniaTemporadasService {
       localMapaUrl: mapa,
       unidadeNome: dto.unidadeNome || 'Quarto',
       estruturaUnidade: limpo(dto.estruturaUnidade),
+      // Ausente (a tela anterior, na janela de troca) = fica como está.
+      ...(dto.avisos !== undefined ? { avisos: limpo(dto.avisos) } : {}),
+      ...(dto.formulario !== undefined ? { formulario: this.colunaDoFormulario(dto.formulario) } : {}),
     };
+  }
+
+  /** O formulário que vai para o banco: o padrão fica como coluna vazia (vazio = o de sempre). */
+  private colunaDoFormulario(pedido: ConfigTemporadaDto['formulario']) {
+    if (!pedido) return Prisma.DbNull;
+    const formulario = formularioDaTemporada(pedido);
+    return ehFormularioPadrao(formulario) ? Prisma.DbNull : (formulario as unknown as Prisma.InputJsonValue);
   }
 
   private pedidoDe(dto: ConfigTemporadaDto): { periodos: PeriodoPedido[]; unidades: UnidadePedida[] } {
     return {
       periodos: dto.periodos.map((p) => ({ id: p.id || undefined, dataInicio: new Date(p.dataInicio), dataFim: new Date(p.dataFim) })),
-      unidades: dto.unidades.map((u) => ({ numero: u.numero, climatizacao: u.climatizacao, modoReserva: u.modoReserva })),
+      unidades: dto.unidades.map((u): UnidadePedida => {
+        // Sem `tipo`, é a tela anterior (só ar/ventilador e o modo).
+        if (!u.tipo) return { numero: u.numero, climatizacao: u.climatizacao ?? 'VENTILADOR', modoReserva: u.modoReserva };
+        const comodidades = limparComodidades(u.comodidades);
+        return {
+          numero: u.numero,
+          // A coluna antiga sai do "o que tem" — nunca do que a tela mandar.
+          climatizacao: climatizacaoDe(comodidades),
+          modoReserva: u.modoReserva,
+          descricao: {
+            tipo: u.tipo,
+            nome: (u.nome ?? '').replace(/\s+/g, ' ').trim() || `${u.tipo} ${u.numero}`,
+            comodidades,
+            capacidade: u.capacidade ?? null,
+            camas: limpo(u.camas),
+            detalhe: limpo(u.detalhe),
+          },
+        };
+      }),
+    };
+  }
+
+  /** As colunas de uma acomodação — as novas só quando a tela as mandou. */
+  private colunasDaUnidade(u: UnidadePedida) {
+    const base = { climatizacao: u.climatizacao, modoReserva: u.modoReserva };
+    if (!u.descricao) return base;
+    const d = u.descricao;
+    return {
+      ...base, tipo: d.tipo, nome: d.nome, comodidades: d.comodidades, capacidade: d.capacidade, camas: d.camas, detalhe: d.detalhe,
     };
   }
 
@@ -251,7 +313,7 @@ export class ColoniaTemporadasService {
     for (const u of plano.unidadesAtualizar)
       await tx.coloniaQuarto.updateMany({
         where: { lote: { temporadaId }, numero: u.numero },
-        data: { climatizacao: u.climatizacao, modoReserva: u.modoReserva },
+        data: this.colunasDaUnidade(u),
       });
 
     // Cada lote termina com TODAS as acomodações pedidas — inclusive os lotes
@@ -265,7 +327,7 @@ export class ColoniaTemporadasService {
       const tem = new Set(l.quartos.map((q) => q.numero));
       for (const u of pedido.unidades)
         if (!tem.has(u.numero))
-          faltando.push({ id: randomUUID(), loteId: l.id, numero: u.numero, climatizacao: u.climatizacao, modoReserva: u.modoReserva });
+          faltando.push({ id: randomUUID(), loteId: l.id, numero: u.numero, ...this.colunasDaUnidade(u) });
     }
     if (faltando.length) await tx.coloniaQuarto.createMany({ data: faltando });
 

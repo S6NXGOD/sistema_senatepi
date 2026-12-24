@@ -1,15 +1,32 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  DescricaoDaUnidade,
   EstruturaAtual,
   PeriodoPedido,
+  UnidadeAtual,
   UnidadePedida,
   anoDaTemporada,
+  chaveDaCategoria,
+  colunasDasPerguntas,
+  ehFormularioPadrao,
+  errosDoFormulario,
+  faltaNoCheckout,
+  formularioDaTemporada,
+  FORMULARIO_PADRAO,
+  respostasDoCheckout,
+  respostasGravadas,
+  valoresDoCheckout,
+  climatizacaoDe,
+  descricaoDaUnidade,
   destaquesDoTexto,
   embaralhar,
+  errosDasUnidades,
   errosDosPeriodos,
   estadoDoLote,
+  limparComodidades,
   momentoCurto,
+  outraDaMesmaOpcao,
   planejarEstrutura,
   slugValido,
   urlDeMapaValida,
@@ -36,6 +53,22 @@ const JULHO: UnidadePedida[] = [
   { numero: 6, climatizacao: 'VENTILADOR', modoReserva: 'SORTEIO_OU_MANUAL' },
 ];
 const unidadesDoLote = (lista: UnidadePedida[]) => lista.map((u) => ({ id: `q${u.numero}`, modoReserva: u.modoReserva }));
+
+// Como a temporada de julho de 2026 está no banco: tipo e camas na TEMPORADA.
+const TEMPORADA_JULHO = { unidadeNome: 'Quarto', estruturaUnidade: '2 camas de casal, 1 cama de solteiro e suportes para redes' };
+/** A acomodação como o serviço a lê do banco (julho: sem tipo gravado). */
+const atualDe = (u: UnidadePedida, historico: number): UnidadeAtual => ({
+  numero: u.numero,
+  climatizacao: u.climatizacao,
+  modoReserva: u.modoReserva,
+  descricao: u.descricao ?? descricaoDaUnidade(u, TEMPORADA_JULHO),
+  historico,
+});
+/** O que a tela nova manda para julho sem mexer em nada: a descrição resolvida. */
+const comDescricao = (u: UnidadePedida, mudar: Partial<DescricaoDaUnidade> = {}): UnidadePedida => ({
+  ...u,
+  descricao: { ...descricaoDaUnidade(u, TEMPORADA_JULHO), ...mudar },
+});
 const ocupadas = (...numeros: number[]) => new Set(numeros.map((n) => `q${n}`));
 
 describe('estadoDoLote — o sorteio sem "quarto 6"', () => {
@@ -184,7 +217,7 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
   // A produção em 23/12/2026: 24 reservas em 5 lotes, todas as acomodações usadas.
   const julho: EstruturaAtual = {
     lotes: lotesJulho.map(([ini, fim, n], i) => ({ id: `L${i + 1}`, numero: i + 1, dataInicio: d(ini), dataFim: d(fim), historico: n })),
-    unidades: JULHO.map((u) => ({ ...u, historico: 4 })),
+    unidades: JULHO.map((u) => atualDe(u, 4)),
     filaDoSorteio: 9,
   };
   const periodosJulho = julho.lotes.map((l) => ({ id: l.id, dataInicio: l.dataInicio, dataFim: l.dataFim }));
@@ -213,8 +246,13 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
 
   it('trocar o tipo ou apagar uma acomodação com reserva: recusado', () => {
     const trocada = JULHO.map((u) => (u.numero === 4 ? { ...u, climatizacao: 'AR_CONDICIONADO' as const } : u));
-    expect(planejarEstrutura(julho, { periodos: periodosJulho, unidades: trocada }).erros[0]).toContain('acomodação 4');
-    expect(planejarEstrutura(julho, { periodos: periodosJulho, unidades: JULHO.slice(0, 5) }).erros[0]).toContain('acomodação 6');
+    // As mensagens dizem o NOME que está no comprovante.
+    expect(planejarEstrutura(julho, { periodos: periodosJulho, unidades: trocada }).erros[0]).toBe(
+      'Quarto 4 já tem reservas registradas: o tipo dele fica como está.',
+    );
+    expect(planejarEstrutura(julho, { periodos: periodosJulho, unidades: JULHO.slice(0, 5) }).erros[0]).toBe(
+      'Quarto 6 já tem reservas registradas e não pode sair da temporada.',
+    );
   });
 
   it('ACRESCENTAR a julho é permitido: período novo vira o 6, acomodação nova entra em todos', () => {
@@ -255,7 +293,7 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
         { id: 'A', numero: 1, dataInicio: d('2027-01-08T14:00:00-03:00'), dataFim: d('2027-01-10T12:00:00-03:00'), historico: 0 },
         { id: 'B', numero: 2, dataInicio: d('2027-01-10T14:00:00-03:00'), dataFim: d('2027-01-12T12:00:00-03:00'), historico: 0 },
       ],
-      unidades: JULHO.map((u) => ({ ...u, historico: 0 })),
+      unidades: JULHO.map((u) => atualDe(u, 0)),
       filaDoSorteio: 0,
     };
     const r = planejarEstrutura(rascunho, {
@@ -282,7 +320,7 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
   it('com gente na fila do sorteio, a vaga de sorteio não some nem vira direta', () => {
     const comFila: EstruturaAtual = {
       lotes: [{ id: 'A', numero: 1, dataInicio: d('2027-01-08T14:00:00-03:00'), dataFim: d('2027-01-10T12:00:00-03:00'), historico: 3 }],
-      unidades: JULHO.map((u) => ({ ...u, historico: 0 })),
+      unidades: JULHO.map((u) => atualDe(u, 0)),
       filaDoSorteio: 3,
     };
     const periodos = [{ id: 'A', dataInicio: comFila.lotes[0].dataInicio, dataFim: comFila.lotes[0].dataFim }];
@@ -300,6 +338,178 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
   });
 });
 
+describe('o que cada acomodação é (24/12/2026)', () => {
+  it('julho de 2026 (sem tipo gravado) continua sendo "Quarto 6 — Ventilador", com as camas da temporada', () => {
+    expect(descricaoDaUnidade({ numero: 6, climatizacao: 'VENTILADOR' }, TEMPORADA_JULHO)).toEqual({
+      tipo: 'Quarto',
+      nome: 'Quarto 6',
+      comodidades: ['Ventilador'],
+      capacidade: null,
+      camas: '2 camas de casal, 1 cama de solteiro e suportes para redes',
+      detalhe: null,
+    });
+    // Temporada sem nome de acomodação gravado: "Quarto", como sempre.
+    expect(descricaoDaUnidade({ numero: 1, climatizacao: 'AR_CONDICIONADO' }, {}).nome).toBe('Quarto 1');
+  });
+
+  it('a acomodação nova diz o que ela é — e a temporada não se mete', () => {
+    const chale = { numero: 9, climatizacao: 'AR_CONDICIONADO', tipo: 'Chalé', nome: 'Chalé 2', comodidades: ['Ar-condicionado', 'TV', ' tv '], capacidade: 6, camas: '2 de casal' };
+    expect(descricaoDaUnidade(chale, TEMPORADA_JULHO)).toEqual({
+      tipo: 'Chalé', nome: 'Chalé 2', comodidades: ['Ar-condicionado', 'TV'], capacidade: 6, camas: '2 de casal', detalhe: null,
+    });
+    // Sem nome, o tipo e o número; sem camas, nada (não herda as de julho).
+    expect(descricaoDaUnidade({ ...chale, nome: null, camas: null }, TEMPORADA_JULHO)).toMatchObject({ nome: 'Chalé 9', camas: null });
+  });
+
+  it('o que tem: sem vazio, sem espaço sobrando, sem repetir ("TV" = "tv")', () => {
+    expect(limparComodidades(['  TV ', 'tv', '', 'Wi-Fi', 'wi fi', 'Frigobar', null])).toEqual(['TV', 'Wi-Fi', 'Frigobar']);
+  });
+
+  it('a coluna antiga do ar sai do que tem', () => {
+    expect(climatizacaoDe(['TV', 'Ar-condicionado'])).toBe('AR_CONDICIONADO');
+    expect(climatizacaoDe(['ar condicionado'])).toBe('AR_CONDICIONADO');
+    expect(climatizacaoDe(['Ventilador', 'TV'])).toBe('VENTILADOR');
+    // Sem ar e sem ventilador (um chalé arejado): a coluna antiga fica VENTILADOR.
+    expect(climatizacaoDe([])).toBe('VENTILADOR');
+  });
+
+  it('a mesma opção para quem reserva: tipo, o que tem (em qualquer ordem), lotação, camas e detalhe — não o nome', () => {
+    const base = { tipo: 'Chalé', comodidades: ['Ar-condicionado', 'TV'], capacidade: 6, camas: '2 de casal' };
+    expect(chaveDaCategoria(base)).toBe(chaveDaCategoria({ ...base, comodidades: ['tv', 'ar condicionado'] }));
+    expect(chaveDaCategoria(base)).not.toBe(chaveDaCategoria({ ...base, tipo: 'Apartamento' }));
+    expect(chaveDaCategoria(base)).not.toBe(chaveDaCategoria({ ...base, comodidades: ['Ar-condicionado'] }));
+    expect(chaveDaCategoria(base)).not.toBe(chaveDaCategoria({ ...base, capacidade: 4 }));
+    expect(chaveDaCategoria(base)).not.toBe(chaveDaCategoria({ ...base, camas: '1 de casal' }));
+    // O chalé "de frente para o mar" não é trocado por um que não é.
+    expect(chaveDaCategoria(base)).not.toBe(chaveDaCategoria({ ...base, detalhe: 'De frente para o mar' }));
+    expect(chaveDaCategoria({ ...base, detalhe: null })).toBe(chaveDaCategoria({ ...base, detalhe: '  ' }));
+  });
+
+  it('a chave é a MESMA da tela — o teste gêmeo está em apps/web/src/lib/colonia-temporada.spec.ts', () => {
+    // A página agrupa as opções por esta chave e o servidor troca a reserva
+    // por outra da mesma chave: se um lado mudar a conta, os dois testes caem.
+    expect(chaveDaCategoria({ tipo: 'Chalé', comodidades: ['TV', 'Ar-condicionado'], capacidade: 6, camas: ' 2 de Casal ' }))
+      .toBe('["chale",["ar condicionado","tv"],6,"2 de casal",""]');
+    expect(chaveDaCategoria({ tipo: 'Quarto', comodidades: [], capacidade: null, camas: null }))
+      .toBe('["quarto",[],null,"",""]');
+    expect(chaveDaCategoria({ tipo: 'Chalé', comodidades: [], capacidade: null, camas: null, detalhe: ' De frente para o Mar ' }))
+      .toBe('["chale",[],null,"","de frente para o mar"]');
+  });
+
+  it('o detalhe de cada uma vem do banco; julho não tem', () => {
+    const chale = { numero: 3, climatizacao: 'AR_CONDICIONADO', tipo: 'Chalé', nome: 'Chalé Azul', comodidades: [], detalhe: 'Térreo, perto da piscina' };
+    expect(descricaoDaUnidade(chale, {}).detalhe).toBe('Térreo, perto da piscina');
+    expect(descricaoDaUnidade({ ...chale, detalhe: '' }, {}).detalhe).toBeNull();
+    expect(descricaoDaUnidade({ numero: 6, climatizacao: 'VENTILADOR' }, TEMPORADA_JULHO).detalhe).toBeNull();
+  });
+});
+
+describe('outraDaMesmaOpcao — quem perde a disputa fica com outra igual', () => {
+  const chale = (n: number, modo = 'RESERVA_DIRETA') => ({
+    id: `q${n}`, numero: n, climatizacao: 'AR_CONDICIONADO', modoReserva: modo,
+    tipo: 'Chalé', nome: `Chalé ${n}`, comodidades: ['Ar-condicionado', 'TV'], capacidade: 6, camas: null,
+  });
+  const apto = (n: number) => ({
+    id: `q${n}`, numero: n, climatizacao: 'VENTILADOR', modoReserva: 'RESERVA_DIRETA',
+    tipo: 'Apartamento', nome: `Apartamento ${n}`, comodidades: ['Ventilador'], capacidade: 4, camas: null,
+  });
+  // 3 chalés diretos, 2 apartamentos e 1 chalé IGUAL, mas de sorteio.
+  const lote = [apto(4), chale(2), chale(1), chale(3), apto(5), chale(6, 'SORTEIO_OU_MANUAL')];
+  const t = {};
+
+  it('o chalé pedido acabou de ser tomado: vai o próximo chalé livre', () => {
+    expect(outraDaMesmaOpcao(lote, 'q1', ocupadas(1), new Set(['q1']), t)?.id).toBe('q2');
+    expect(outraDaMesmaOpcao(lote, 'q1', ocupadas(1, 2), new Set(['q1', 'q2']), t)?.id).toBe('q3');
+  });
+
+  it('os chalés diretos acabaram: nem apartamento (outra opção) nem o chalé do sorteio', () => {
+    expect(outraDaMesmaOpcao(lote, 'q1', ocupadas(1, 2, 3), new Set(['q1']), t)).toBeNull();
+  });
+
+  it('julho de 2026: o quarto com ar tomado leva a outro COM AR, nunca ao de ventilador', () => {
+    const julho = JULHO.map((u) => ({ ...u, id: `q${u.numero}` }));
+    expect(outraDaMesmaOpcao(julho, 'q1', ocupadas(1), new Set(['q1']), TEMPORADA_JULHO)?.id).toBe('q2');
+    expect(outraDaMesmaOpcao(julho, 'q3', ocupadas(1, 2, 3), new Set(['q3']), TEMPORADA_JULHO)).toBeNull();
+  });
+});
+
+describe('planejarEstrutura com a tela nova (tipo, nome e o que tem)', () => {
+  const lote = { id: 'L1', numero: 1, dataInicio: d('2026-07-10T10:00:00-03:00'), dataFim: d('2026-07-12T12:00:00-03:00'), historico: 6 };
+  const periodos = [{ id: 'L1', dataInicio: lote.dataInicio, dataFim: lote.dataFim }];
+  const julho: EstruturaAtual = { lotes: [lote], unidades: JULHO.map((u) => atualDe(u, 4)), filaDoSorteio: 0 };
+  const iguais = JULHO.map((u) => comDescricao(u));
+
+  it('a tela nova salva julho sem mexer: nenhuma mudança (a descrição resolvida é a mesma)', () => {
+    const r = planejarEstrutura(julho, { periodos, unidades: iguais });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.unidadesAtualizar).toEqual([]);
+  });
+
+  it('com reserva, o nome e o tipo ficam — o nome está no comprovante', () => {
+    const renomeada = iguais.map((u) => (u.numero === 6 ? comDescricao(u, { nome: 'Apto 6' }) : u));
+    expect(planejarEstrutura(julho, { periodos, unidades: renomeada }).erros).toEqual([
+      'Quarto 6 já tem reservas registradas: o tipo, o nome e o jeito de reservar ficam como estão.',
+    ]);
+    const virouChale = iguais.map((u) => (u.numero === 2 ? comDescricao(u, { tipo: 'Chalé' }) : u));
+    expect(planejarEstrutura(julho, { periodos, unidades: virouChale }).erros[0]).toContain('Quarto 2 já tem reservas');
+  });
+
+  it('com reserva, o que tem só cresce: tirar o ventilador de quem reservou é recusado', () => {
+    const semVentilador = iguais.map((u) => (u.numero === 4 ? comDescricao(u, { comodidades: ['Ar-condicionado'] }) : u));
+    expect(planejarEstrutura(julho, { periodos, unidades: semVentilador }).erros).toEqual([
+      'Quarto 4 já tem reservas registradas: dá para acrescentar ao que tem nele, não tirar (Ventilador).',
+    ]);
+  });
+
+  it('com reserva, ACRESCENTAR a TV e corrigir camas e lotação é permitido — e grava a descrição inteira', () => {
+    const comTv = iguais.map((u) =>
+      u.numero <= 3 ? comDescricao(u, { comodidades: ['Ar-condicionado', 'TV'], camas: '2 de casal e 1 de solteiro', capacidade: 5 }) : u,
+    );
+    const r = planejarEstrutura(julho, { periodos, unidades: comTv });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.unidadesAtualizar.map((u) => u.numero)).toEqual([1, 2, 3]);
+    expect(r.plano!.unidadesAtualizar[0].descricao).toEqual({
+      tipo: 'Quarto', nome: 'Quarto 1', comodidades: ['Ar-condicionado', 'TV'], capacidade: 5, camas: '2 de casal e 1 de solteiro', detalhe: null,
+    });
+  });
+
+  it('com reserva, o detalhe também se corrige (é texto, como as camas)', () => {
+    const comDetalhe = iguais.map((u) => (u.numero === 1 ? comDescricao(u, { detalhe: 'O mais perto da piscina' }) : u));
+    const r = planejarEstrutura(julho, { periodos, unidades: comDetalhe });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.unidadesAtualizar.map((u) => [u.numero, u.descricao?.detalhe])).toEqual([[1, 'O mais perto da piscina']]);
+  });
+
+  it('temporada nova com quartos, apartamentos e chalés juntos', () => {
+    const vazio: EstruturaAtual = { lotes: [], unidades: [], filaDoSorteio: 0 };
+    const u = (numero: number, descricao: DescricaoDaUnidade, modo: UnidadePedida['modoReserva'] = 'RESERVA_DIRETA'): UnidadePedida => ({
+      numero, climatizacao: climatizacaoDe(descricao.comodidades), modoReserva: modo, descricao,
+    });
+    const unidades = [
+      u(1, { tipo: 'Quarto', nome: 'Quarto 1', comodidades: ['Ar-condicionado'], capacidade: 3, camas: null, detalhe: null }),
+      u(2, { tipo: 'Apartamento', nome: 'Apto 101', comodidades: ['Ventilador', 'Cozinha'], capacidade: 4, camas: null, detalhe: null }),
+      u(3, { tipo: 'Chalé', nome: 'Chalé 1', comodidades: ['Ar-condicionado', 'TV', 'Churrasqueira'], capacidade: 6, camas: '2 de casal e 1 beliche', detalhe: null }),
+      u(4, { tipo: 'Chalé', nome: 'Chalé 2', comodidades: ['Ar-condicionado', 'TV', 'Churrasqueira'], capacidade: 6, camas: '2 de casal e 1 beliche', detalhe: 'Vista para o mar' }, 'SORTEIO_OU_MANUAL'),
+    ];
+    const r = planejarEstrutura(vazio, { periodos: [{ dataInicio: d('2027-01-08T14:00:00-03:00'), dataFim: d('2027-01-10T12:00:00-03:00') }], unidades });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.unidadesCriar).toEqual(unidades);
+  });
+
+  it('dois com o mesmo nome, tipo que não existe e lotação absurda são recusados', () => {
+    const q = (numero: number, mudar: Partial<DescricaoDaUnidade>): UnidadePedida => ({
+      numero, climatizacao: 'VENTILADOR', modoReserva: 'RESERVA_DIRETA',
+      descricao: { tipo: 'Chalé', nome: `Chalé ${numero}`, comodidades: [], capacidade: null, camas: null, detalhe: null, ...mudar },
+    });
+    expect(errosDasUnidades([q(1, {}), q(2, { nome: ' chalé 1' })])).toEqual([
+      'O nome chalé 1 aparece duas vezes nas acomodações. Cada uma precisa de um nome só dela.',
+    ]);
+    expect(errosDasUnidades([q(1, { tipo: 'Barraca' })])[0]).toContain('Tipo de acomodação desconhecido');
+    expect(errosDasUnidades([q(1, { capacidade: 0 })])[0]).toContain('a lotação vai de 1 a 30');
+    expect(errosDasUnidades([q(1, {}), q(2, {})])).toEqual([]);
+  });
+});
+
 describe('o serviço não volta a depender do número da acomodação', () => {
   // Lê o CÓDIGO sem os comentários: os comentários contam a história do
   // "quarto 6" de propósito, e uma negativa casaria com a explicação.
@@ -313,5 +523,149 @@ describe('o serviço não volta a depender do número da acomodação', () => {
     // Controle positivo: a regra nova está lá (o arquivo foi lido de verdade).
     expect(codigo).toMatch(/SORTEIO_OU_MANUAL/);
     expect(codigo).not.toMatch(/numero\s*(===|==|:)\s*6\b/);
+  });
+});
+
+describe('o formulário da reserva (24/12/2026)', () => {
+  it('nada gravado é o formulário de sempre (o de julho de 2026)', () => {
+    expect(formularioDaTemporada(null)).toEqual(FORMULARIO_PADRAO);
+    expect(formularioDaTemporada({})).toEqual(FORMULARIO_PADRAO);
+    expect(FORMULARIO_PADRAO.campos).toEqual({
+      dataNascimento: 'obrigatorio', coren: 'obrigatorio', email: 'opcional', localTrabalho: 'obrigatorio', cidade: 'obrigatorio',
+    });
+    expect(ehFormularioPadrao(formularioDaTemporada(null))).toBe(true);
+  });
+
+  it('a normalização é a MESMA da tela — o teste gêmeo está em apps/web/src/lib/colonia-formulario.spec.ts', () => {
+    const gravado = {
+      campos: { coren: 'oculto', email: 'obrigatorio', cidade: 'qualquer coisa', nome: 'oculto' },
+      perguntas: [
+        { id: 'p_camisa', tipo: 'escolha', rotulo: '  Tamanho  da camisa ', opcoes: ['P', 'M', 'm', '', 'G'], obrigatoria: true },
+        { id: 'p_pet', tipo: 'sim_nao', rotulo: 'Vai levar pet?', ajuda: '  Só de pequeno porte. ' },
+        { id: 'p_pet', tipo: 'texto', rotulo: 'Repetida pelo id' },
+        { id: 'p_x', tipo: 'texto', rotulo: 'tamanho da Camisa' },
+        { id: 'p_y', tipo: 'escolha', rotulo: 'Uma opção só', opcoes: ['A'] },
+        { id: 'p z', tipo: 'texto', rotulo: 'Id com espaço' },
+        { id: 'p_w', tipo: 'data', rotulo: 'Tipo desconhecido' },
+        { id: 'p_n', tipo: 'numero', rotulo: 'Quantas pessoas vão?' },
+      ],
+    };
+    expect(JSON.stringify(formularioDaTemporada(gravado))).toBe(
+      '{"campos":{"dataNascimento":"obrigatorio","coren":"oculto","email":"obrigatorio","localTrabalho":"obrigatorio","cidade":"obrigatorio"},'
+      + '"perguntas":[{"id":"p_camisa","tipo":"escolha","rotulo":"Tamanho da camisa","ajuda":null,"obrigatoria":true,"opcoes":["P","M","G"]},'
+      + '{"id":"p_pet","tipo":"sim_nao","rotulo":"Vai levar pet?","ajuda":"Só de pequeno porte.","obrigatoria":false,"opcoes":[]},'
+      + '{"id":"p_n","tipo":"numero","rotulo":"Quantas pessoas vão?","ajuda":null,"obrigatoria":false,"opcoes":[]}]}',
+    );
+  });
+
+  it('salvar recusa dizendo o que está errado', () => {
+    expect(errosDoFormulario({ perguntas: [{ id: 'a', tipo: 'texto', rotulo: '  ' }] })).toEqual(['Toda pergunta do formulário precisa de um texto.']);
+    expect(errosDoFormulario({ perguntas: [{ id: 'a', tipo: 'texto', rotulo: 'Placa' }, { id: 'b', tipo: 'texto', rotulo: 'placa ' }] }))
+      .toEqual(['A pergunta "placa" aparece duas vezes no formulário.']);
+    expect(errosDoFormulario({ perguntas: [{ id: 'a', tipo: 'escolha', rotulo: 'Camisa', opcoes: ['P', 'p'] }] }))
+      .toEqual(['"Camisa": dê ao menos 2 opções para escolher.']);
+    expect(errosDoFormulario({ perguntas: Array.from({ length: 11 }, (_, i) => ({ id: `p${i}`, tipo: 'texto', rotulo: `P${i}` })) }))
+      .toEqual(['No máximo 10 perguntas no formulário.']);
+    expect(errosDoFormulario({ perguntas: [{ id: 'a', tipo: 'escolha', rotulo: 'Camisa', opcoes: ['P', 'M'] }] })).toEqual([]);
+    expect(errosDoFormulario(null)).toEqual([]);
+  });
+
+  describe('o checkout público pelo formulário da temporada', () => {
+    const completo = {
+      dataNascimento: '1990-05-20', coren: '123456-ENF', email: 'a@b.com',
+      localTrabalho1: 'HUT', localTrabalho2: '', cidade: 'Teresina', estado: 'pi',
+    };
+
+    it('no padrão, faltar o que julho exigia ainda é recusado (o DTO ficou opcional, a regra não)', () => {
+      const f = FORMULARIO_PADRAO;
+      expect(faltaNoCheckout(f, completo)).toBeNull();
+      expect(faltaNoCheckout(f, { ...completo, dataNascimento: undefined })).toBe('Informe a data de nascimento.');
+      expect(faltaNoCheckout(f, { ...completo, coren: '' })).toBe('Informe o número do COREN.');
+      expect(faltaNoCheckout(f, { ...completo, localTrabalho1: '  ' })).toBe('Informe o local de trabalho.');
+      expect(faltaNoCheckout(f, { ...completo, estado: undefined })).toBe('Informe a cidade e a UF.');
+      // O e-mail continua opcional no padrão.
+      expect(faltaNoCheckout(f, { ...completo, email: undefined })).toBeNull();
+    });
+
+    it('a temporada que não pede o COREN aceita sem ele; a que exige e-mail recusa sem', () => {
+      const f = formularioDaTemporada({ campos: { coren: 'oculto', email: 'obrigatorio', dataNascimento: 'opcional' } });
+      expect(faltaNoCheckout(f, { ...completo, coren: undefined, dataNascimento: undefined })).toBeNull();
+      expect(faltaNoCheckout(f, { ...completo, email: '' })).toBe('Informe o e-mail.');
+    });
+
+    it('o que a temporada não pergunta não é gravado, nem se vier; coluna obrigatória recebe vazio', () => {
+      const f = formularioDaTemporada({ campos: { coren: 'oculto', localTrabalho: 'oculto', cidade: 'oculto', dataNascimento: 'oculto' } });
+      expect(valoresDoCheckout(f, completo)).toEqual({
+        dataNascimento: null, coren: null, email: 'a@b.com', localTrabalho1: '', localTrabalho2: null, cidade: '', estado: '',
+      });
+      // Sem formulário (a alocação da diretoria): grava o que vier, a UF em maiúscula.
+      expect(valoresDoCheckout(null, completo)).toEqual({
+        dataNascimento: '1990-05-20', coren: '123456-ENF', email: 'a@b.com', localTrabalho1: 'HUT', localTrabalho2: null, cidade: 'Teresina', estado: 'PI',
+      });
+    });
+  });
+
+  describe('as respostas às perguntas da temporada', () => {
+    const f = formularioDaTemporada({
+      perguntas: [
+        { id: 'pessoas', tipo: 'numero', rotulo: 'Quantas pessoas vão?', obrigatoria: true },
+        { id: 'pet', tipo: 'sim_nao', rotulo: 'Vai levar pet?' },
+        { id: 'camisa', tipo: 'escolha', rotulo: 'Tamanho da camisa', opcoes: ['P', 'M', 'G'] },
+        { id: 'obs', tipo: 'texto', rotulo: 'Alguma necessidade especial?' },
+      ],
+    });
+
+    it('grava com o texto da pergunta do dia, a opção como está escrita e o sim/não por extenso', () => {
+      expect(respostasDoCheckout(f, { pessoas: '04', pet: false, camisa: ' g ', obs: '  Cadeira de rodas ', intrusa: 'x' })).toEqual({
+        erro: null,
+        respostas: [
+          { id: 'pessoas', pergunta: 'Quantas pessoas vão?', resposta: '4' },
+          { id: 'pet', pergunta: 'Vai levar pet?', resposta: 'Não' },
+          { id: 'camisa', pergunta: 'Tamanho da camisa', resposta: 'G' },
+          { id: 'obs', pergunta: 'Alguma necessidade especial?', resposta: 'Cadeira de rodas' },
+        ],
+      });
+    });
+
+    it('opcional em branco não entra; obrigatória em branco é recusada', () => {
+      expect(respostasDoCheckout(f, { pessoas: 2 })).toEqual({ erro: null, respostas: [{ id: 'pessoas', pergunta: 'Quantas pessoas vão?', resposta: '2' }] });
+      expect(respostasDoCheckout(f, { pet: true })).toEqual({ respostas: null, erro: 'Responda: Quantas pessoas vão?' });
+      expect(respostasDoCheckout(f, undefined).erro).toBe('Responda: Quantas pessoas vão?');
+    });
+
+    it('o que não cabe na pergunta é recusado com a pergunta no texto', () => {
+      expect(respostasDoCheckout(f, { pessoas: 'quatro' }).erro).toBe('"Quantas pessoas vão?": informe um número de 0 a 999.');
+      expect(respostasDoCheckout(f, { pessoas: 2, camisa: 'XG' }).erro).toBe('"Tamanho da camisa": escolha uma das opções.');
+      expect(respostasDoCheckout(f, { pessoas: 2, pet: 'talvez' }).erro).toBe('Responda "Vai levar pet?" com sim ou não.');
+      expect(respostasDoCheckout(f, { pessoas: 2, obs: 'x'.repeat(501) }).erro).toBe('"Alguma necessidade especial?": no máximo 500 letras.');
+    });
+
+    it('sem perguntas, nada a gravar', () => {
+      expect(respostasDoCheckout(FORMULARIO_PADRAO, { qualquer: 'coisa' })).toEqual({ erro: null, respostas: [] });
+    });
+
+    it('a planilha: uma coluna por pergunta de hoje e, depois, as de respostas antigas', () => {
+      const antigas = respostasGravadas([{ id: 'velha', pergunta: 'Pergunta removida', resposta: 'Sim' }, { lixo: true }, null]);
+      expect(antigas).toEqual([{ id: 'velha', pergunta: 'Pergunta removida', resposta: 'Sim' }]);
+      expect(colunasDasPerguntas(f, [antigas, []]).map((c) => c.titulo)).toEqual([
+        'Quantas pessoas vão?', 'Vai levar pet?', 'Tamanho da camisa', 'Alguma necessidade especial?', 'Pergunta removida',
+      ]);
+    });
+  });
+});
+
+describe('as reservas que nascem de uma inscrição levam as respostas junto', () => {
+  // Quatro caminhos criam reserva; os dois que nascem de inscrição no sorteio
+  // (o sorteio e a promoção do suplente) precisam copiar as respostas — sem
+  // isto, quem respondeu "vai com 4 pessoas" na fila chega à reserva sem nada.
+  const codigo = readFileSync(join(__dirname, 'colonia.service.ts'), 'utf8');
+
+  it('toda criação de reserva ou inscrição trata as respostas', () => {
+    const criacoes = codigo.match(/tx\.colonia(Reserva|SorteioInscricao)\.create\(/g) ?? [];
+    // Controle: são os 5 de hoje (direta, alocação, suplente, sorteio, inscrição).
+    expect(criacoes).toHaveLength(5);
+    const respostas = codigo.match(/this\.colunaDasRespostas\(/g) ?? [];
+    // A alocação da diretoria não passa pelo formulário público: as outras 4 tratam.
+    expect(respostas).toHaveLength(4);
   });
 });

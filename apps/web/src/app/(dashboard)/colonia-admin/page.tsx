@@ -144,7 +144,9 @@ function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void
           <div className="min-w-0">
             <h3 className="break-words font-semibold leading-tight">{c.nome}</h3>
             <p className="text-xs text-muted-foreground">
-              {c.totalLotes} {c.totalLotes === 1 ? 'lote' : 'lotes'} · {c.ano}
+              {/* Sem "· ano": o ano do servidor é o do 1º check-in e contradizia "Colônia de Janeiro 2027"
+                  numa temporada de 28/12 a 07/01. O ano já está no intervalo logo abaixo. */}
+              {c.totalLotes} {c.totalLotes === 1 ? 'lote' : 'lotes'}
             </p>
           </div>
           {ativa ? (

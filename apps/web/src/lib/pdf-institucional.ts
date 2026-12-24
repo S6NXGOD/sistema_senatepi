@@ -73,7 +73,13 @@ export function desenharCabecalhoSync(doc: jsPDF, titulo: string, logo: LogoData
   if (logo) {
     const h = 13;
     const w = Math.min(h * logo.ratio, 70);
-    doc.addImage(logo.dataUrl, 'PNG', MARGEM, (BAND_H - h) / 2, w, h);
+    /**
+     * COMPRIMIDA (24/12/2026). Sem o último argumento o jsPDF guarda a logo
+     * (PNG com transparência, 1750 px) DESCOMPRIMIDA: o comprovante da colônia
+     * saía com 1,4 MB — pesado no WhatsApp de quem baixa no 4G. 'FAST' é o
+     * mesmo deflate do PNG: a imagem fica idêntica e o arquivo, uma fração.
+     */
+    doc.addImage(logo.dataUrl, 'PNG', MARGEM, (BAND_H - h) / 2, w, h, undefined, 'FAST');
   } else {
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');

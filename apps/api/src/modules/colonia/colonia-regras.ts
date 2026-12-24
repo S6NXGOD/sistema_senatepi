@@ -18,11 +18,166 @@ import { randomInt } from 'node:crypto';
 export type Climatizacao = 'AR_CONDICIONADO' | 'VENTILADOR';
 export type ModoReserva = 'RESERVA_DIRETA' | 'SORTEIO_OU_MANUAL';
 
-/** Como a temporada chama a acomodação. Todas masculinas: os textos dizem "o". */
-export const NOMES_DE_UNIDADE = ['Quarto', 'Chalé', 'Apartamento'] as const;
-export type NomeDeUnidade = (typeof NOMES_DE_UNIDADE)[number];
+/**
+ * Os tipos de acomodação. Desde 24/12/2026 o tipo é de CADA acomodação — uma
+ * temporada pode ter quartos, apartamentos e chalés juntos. Todos masculinos:
+ * os textos dizem "o"/"do" sem medo.
+ */
+export const TIPOS_DE_ACOMODACAO = ['Quarto', 'Apartamento', 'Chalé'] as const;
+export type TipoDeAcomodacao = (typeof TIPOS_DE_ACOMODACAO)[number];
+/** O campo da temporada (`unidadeNome`) aceita os mesmos — é o que vale para julho de 2026. */
+export const NOMES_DE_UNIDADE = TIPOS_DE_ACOMODACAO;
+export type NomeDeUnidade = TipoDeAcomodacao;
 
 export const FUSO_DA_COLONIA = 'America/Fortaleza';
+
+// ---------------------------------------------------------------------------
+// O que cada acomodação é (24/12/2026)
+// ---------------------------------------------------------------------------
+
+/** "Ar-Condicionado " → "ar condicionado": para comparar o que alguém escreveu. */
+export function normalizarTexto(texto: string | null | undefined): string {
+  return (texto ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** O "o que tem" sem item vazio, sem espaço sobrando e sem repetir ("TV" = "tv"). */
+export function limparComodidades(lista: readonly (string | null | undefined)[] | null | undefined): string[] {
+  const vistos = new Set<string>();
+  const saida: string[] = [];
+  for (const bruto of lista ?? []) {
+    const item = String(bruto ?? '').replace(/\s+/g, ' ').trim();
+    const chave = normalizarTexto(item);
+    if (!chave || vistos.has(chave)) continue;
+    vistos.add(chave);
+    saida.push(item);
+  }
+  return saida;
+}
+
+export function temArCondicionado(comodidades: readonly string[]): boolean {
+  return comodidades.some((c) => ['ar condicionado', 'ar'].includes(normalizarTexto(c)));
+}
+
+/**
+ * A coluna antiga `climatizacao` continua gravada — o contêiner anterior a
+ * lê na janela de troca do deploy. Sai do "o que tem": com ar, AR; sem, VENTILADOR.
+ */
+export function climatizacaoDe(comodidades: readonly string[]): Climatizacao {
+  return temArCondicionado(comodidades) ? 'AR_CONDICIONADO' : 'VENTILADOR';
+}
+
+export function rotuloDaClimatizacao(c: Climatizacao | string): string {
+  return c === 'AR_CONDICIONADO' ? 'Ar-condicionado' : 'Ventilador';
+}
+
+export interface DescricaoDaUnidade {
+  tipo: string;
+  /** Como a recepção chama: "Chalé 2", "Apto 101". */
+  nome: string;
+  comodidades: string[];
+  capacidade: number | null;
+  camas: string | null;
+  /** Uma linha do que só ela tem ("de frente para o mar"), desde 24/12/2026. */
+  detalhe: string | null;
+}
+
+/** A acomodação como está no banco (qualquer subconjunto dos campos novos). */
+export interface UnidadeGravada {
+  numero: number;
+  climatizacao: Climatizacao | string;
+  tipo?: string | null;
+  nome?: string | null;
+  comodidades?: readonly string[] | null;
+  capacidade?: number | null;
+  camas?: string | null;
+  detalhe?: string | null;
+}
+
+/**
+ * O que a acomodação É, para qualquer tela, comprovante ou planilha. Sem
+ * `tipo` gravado ela é de antes de 24/12/2026 (julho de 2026): o tipo e as
+ * camas vêm da temporada e o "o que tem" é o ar ou o ventilador — "Quarto 6 —
+ * Ventilador", como sempre foi.
+ */
+export function descricaoDaUnidade(
+  q: UnidadeGravada,
+  t: { unidadeNome?: string | null; estruturaUnidade?: string | null },
+): DescricaoDaUnidade {
+  if (!q.tipo) {
+    const tipo = t.unidadeNome || 'Quarto';
+    return {
+      tipo,
+      nome: q.nome || `${tipo} ${q.numero}`,
+      comodidades: [rotuloDaClimatizacao(q.climatizacao)],
+      capacidade: q.capacidade ?? null,
+      camas: t.estruturaUnidade || null,
+      detalhe: q.detalhe || null,
+    };
+  }
+  return {
+    tipo: q.tipo,
+    nome: q.nome || `${q.tipo} ${q.numero}`,
+    comodidades: limparComodidades(q.comodidades),
+    capacidade: q.capacidade ?? null,
+    camas: q.camas || null,
+    detalhe: q.detalhe || null,
+  };
+}
+
+/**
+ * Duas acomodações são a MESMA OPÇÃO para quem reserva quando têm o mesmo
+ * tipo, o mesmo "o que tem" (em qualquer ordem), a mesma lotação, as mesmas
+ * camas e o mesmo detalhe. O nome e o jeito de reservar não entram: o filiado
+ * escolhe "Chalé com ar", não o "Chalé 2". A página pública agrupa por esta
+ * chave e a reserva troca para outra igual quando a escolhida acaba de ser
+ * tomada — nunca o chalé "de frente para o mar" por um que não é.
+ */
+export function chaveDaCategoria(
+  d: Pick<DescricaoDaUnidade, 'tipo' | 'comodidades' | 'capacidade' | 'camas'> & { detalhe?: string | null },
+): string {
+  return JSON.stringify([
+    normalizarTexto(d.tipo),
+    d.comodidades.map(normalizarTexto).sort(),
+    d.capacidade ?? null,
+    normalizarTexto(d.camas),
+    normalizarTexto(d.detalhe),
+  ]);
+}
+
+/**
+ * A reserva pediu uma acomodação que outra pessoa acabou de tomar: qual OUTRA
+ * da mesma opção, no mesmo lote, ainda está livre? Só reserva direta, nunca a
+ * já tentada. Na abertura das reservas muita gente toca o mesmo botão no mesmo
+ * segundo — e todos estavam pedindo a primeira livre da mesma opção.
+ */
+export function outraDaMesmaOpcao<T extends UnidadeGravada & { id: string; modoReserva: ModoReserva | string }>(
+  unidades: readonly T[],
+  pedidaId: string,
+  ocupadas: ReadonlySet<string>,
+  tentadas: ReadonlySet<string>,
+  temporada: { unidadeNome?: string | null; estruturaUnidade?: string | null },
+): T | null {
+  const pedida = unidades.find((u) => u.id === pedidaId);
+  if (!pedida) return null;
+  const chave = chaveDaCategoria(descricaoDaUnidade(pedida, temporada));
+  return (
+    [...unidades]
+      .sort((a, b) => a.numero - b.numero)
+      .find(
+        (u) =>
+          u.modoReserva === 'RESERVA_DIRETA' &&
+          !ocupadas.has(u.id) &&
+          !tentadas.has(u.id) &&
+          chaveDaCategoria(descricaoDaUnidade(u, temporada)) === chave,
+      ) ?? null
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Estado de um lote (período)
@@ -157,7 +312,14 @@ export interface UnidadePedida {
   numero: number;
   climatizacao: Climatizacao;
   modoReserva: ModoReserva;
+  /**
+   * O que ela é (desde 24/12/2026). Ausente = a tela anterior, que só sabe
+   * "ar ou ventilador" e o modo — vale na janela de troca do deploy.
+   */
+  descricao?: DescricaoDaUnidade;
 }
+
+const MAX_COMODIDADES = 15;
 
 const UM_DIA = 24 * 3600 * 1000;
 
@@ -196,10 +358,23 @@ export function errosDasUnidades(unidades: UnidadePedida[]): string[] {
   if (unidades.length === 0) return ['Informe ao menos uma acomodação.'];
   if (unidades.length > 60) return ['No máximo 60 acomodações por temporada.'];
   const vistos = new Set<number>();
+  const nomes = new Map<string, string>();
   for (const u of unidades) {
     if (!Number.isInteger(u.numero) || u.numero < 1 || u.numero > 999) return ['Número de acomodação inválido.'];
     if (vistos.has(u.numero)) return [`O número ${u.numero} aparece duas vezes nas acomodações.`];
     vistos.add(u.numero);
+    if (!u.descricao) continue;
+    const d = u.descricao;
+    if (!(TIPOS_DE_ACOMODACAO as readonly string[]).includes(d.tipo))
+      return [`Tipo de acomodação desconhecido: ${d.tipo}. Use Quarto, Apartamento ou Chalé.`];
+    if (!d.nome.trim()) return ['Toda acomodação precisa de um nome (ex.: Chalé 2).'];
+    // Dois "Chalé 2" no comprovante e a recepção não sabe para qual mandar.
+    const chave = normalizarTexto(d.nome);
+    if (nomes.has(chave)) return [`O nome ${d.nome.trim()} aparece duas vezes nas acomodações. Cada uma precisa de um nome só dela.`];
+    nomes.set(chave, d.nome);
+    if (d.comodidades.length > MAX_COMODIDADES) return [`${d.nome}: no máximo ${MAX_COMODIDADES} itens no que tem.`];
+    if (d.capacidade !== null && (!Number.isInteger(d.capacidade) || d.capacidade < 1 || d.capacidade > 30))
+      return [`${d.nome}: a lotação vai de 1 a 30 pessoas.`];
   }
   return [];
 }
@@ -217,7 +392,12 @@ export interface LoteAtual {
   historico: number;
 }
 
-export interface UnidadeAtual extends UnidadePedida {
+export interface UnidadeAtual {
+  numero: number;
+  climatizacao: Climatizacao;
+  modoReserva: ModoReserva;
+  /** O que ela é hoje — já resolvido para as de julho de 2026 (`descricaoDaUnidade`). */
+  descricao: DescricaoDaUnidade;
   /** Reservas (QUALQUER status) nesta acomodação, somando todos os lotes. */
   historico: number;
 }
@@ -295,26 +475,64 @@ export function planejarEstrutura(
 
   const atuaisPorNumero = new Map(atual.unidades.map((u) => [u.numero, u]));
   const pedidasPorNumero = new Map(pedido.unidades.map((u) => [u.numero, u]));
-  const ehSorteio = (u: UnidadePedida) => u.modoReserva === 'SORTEIO_OU_MANUAL';
+  const ehSorteio = (u: { modoReserva: string }) => u.modoReserva === 'SORTEIO_OU_MANUAL';
 
   const unidadesRemover: number[] = [];
   const unidadesAtualizar: UnidadePedida[] = [];
   const unidadesCriar: UnidadePedida[] = [];
   for (const u of atual.unidades) {
+    // As mensagens dizem o NOME ("Chalé 2"), que é o que está no comprovante.
+    const nome = u.descricao.nome;
     const pedida = pedidasPorNumero.get(u.numero);
     if (!pedida) {
-      if (u.historico > 0) erros.push(`A acomodação ${u.numero} já tem reservas registradas e não pode ser apagada.`);
+      if (u.historico > 0) erros.push(`${nome} já tem reservas registradas e não pode sair da temporada.`);
       else if (ehSorteio(u) && atual.filaDoSorteio > 0)
-        erros.push(`A acomodação ${u.numero} é de sorteio e há gente na fila do sorteio: ela fica.`);
+        erros.push(`${nome} é de sorteio e há gente na fila do sorteio: fica na temporada.`);
       else unidadesRemover.push(u.numero);
       continue;
     }
-    const mudou = pedida.climatizacao !== u.climatizacao || pedida.modoReserva !== u.modoReserva;
+    const sorteioComFila = ehSorteio(u) && !ehSorteio(pedida) && atual.filaDoSorteio > 0;
+    if (!pedida.descricao) {
+      // A tela anterior: só ar/ventilador e o modo, com as regras de antes.
+      const mudou = pedida.climatizacao !== u.climatizacao || pedida.modoReserva !== u.modoReserva;
+      if (!mudou) continue;
+      if (u.historico > 0) erros.push(`${nome} já tem reservas registradas: o tipo dele fica como está.`);
+      else if (sorteioComFila) erros.push(`${nome} é de sorteio e há gente na fila do sorteio: continua de sorteio.`);
+      else unidadesAtualizar.push(pedida);
+      continue;
+    }
+    const d = pedida.descricao;
+    const a = u.descricao;
+    const mudou =
+      pedida.modoReserva !== u.modoReserva ||
+      d.tipo !== a.tipo ||
+      d.nome !== a.nome ||
+      JSON.stringify(d.comodidades) !== JSON.stringify(a.comodidades) ||
+      d.capacidade !== a.capacidade ||
+      (d.camas ?? '') !== (a.camas ?? '') ||
+      (d.detalhe ?? '') !== (a.detalhe ?? '');
     if (!mudou) continue;
-    if (u.historico > 0)
-      erros.push(`A acomodação ${u.numero} já tem reservas registradas: o tipo dela fica como está.`);
-    else if (ehSorteio(u) && !ehSorteio(pedida) && atual.filaDoSorteio > 0)
-      erros.push(`A acomodação ${u.numero} é de sorteio e há gente na fila do sorteio: ela continua de sorteio.`);
+    if (u.historico > 0) {
+      // O que o filiado viu ao reservar não muda por baixo dele: o tipo, o
+      // nome (está no comprovante) e o jeito de reservar ficam; o que tem
+      // dentro só cresce. Camas, lotação e detalhe são texto: corrigir é permitido.
+      const identidade =
+        pedida.modoReserva !== u.modoReserva ||
+        normalizarTexto(d.tipo) !== normalizarTexto(a.tipo) ||
+        normalizarTexto(d.nome) !== normalizarTexto(a.nome);
+      const tiradas = a.comodidades.filter(
+        (c) => !d.comodidades.some((x) => normalizarTexto(x) === normalizarTexto(c)),
+      );
+      if (identidade) {
+        erros.push(`${nome} já tem reservas registradas: o tipo, o nome e o jeito de reservar ficam como estão.`);
+        continue;
+      }
+      if (tiradas.length) {
+        erros.push(`${nome} já tem reservas registradas: dá para acrescentar ao que tem nele, não tirar (${tiradas.join(', ')}).`);
+        continue;
+      }
+    }
+    if (sorteioComFila) erros.push(`${nome} é de sorteio e há gente na fila do sorteio: continua de sorteio.`);
     else unidadesAtualizar.push(pedida);
   }
   for (const u of pedido.unidades) if (!atuaisPorNumero.has(u.numero)) unidadesCriar.push(u);
@@ -352,4 +570,252 @@ export function planejarEstrutura(
     plano: { lotesRemover, lotesAtualizar, lotesCriar, unidadesRemover, unidadesAtualizar, unidadesCriar, numeracao },
     erros: [],
   };
+}
+
+// ---------------------------------------------------------------------------
+// O formulário da reserva (24/12/2026) — "obviamente vir um padrão, mas que a
+// gente possa personalizar e estruturar"
+// ---------------------------------------------------------------------------
+//
+// O padrão é o formulário de julho de 2026. A diretoria pode deixar alguns
+// campos OPCIONAIS ou nem perguntar, e acrescentar perguntas da temporada.
+// Nome, CPF, telefone e formação ficam sempre: o CPF é a trava de uma reserva
+// por pessoa, o telefone é como a secretaria acha alguém, e a formação diz o
+// sufixo do COREN (e é coluna obrigatória no banco — não se inventa uma).
+//
+// A MESMA normalização da tela (lib/colonia-formulario.ts): a página monta o
+// formulário com ela e o servidor confere a reserva com ela. Teste gêmeo nos
+// dois lados.
+
+export type ModoDoCampo = 'obrigatorio' | 'opcional' | 'oculto';
+export const MODOS_DO_CAMPO: readonly ModoDoCampo[] = ['obrigatorio', 'opcional', 'oculto'];
+
+/** Os campos do padrão que a diretoria pode ajustar. */
+export const CAMPOS_AJUSTAVEIS = ['dataNascimento', 'coren', 'email', 'localTrabalho', 'cidade'] as const;
+export type CampoAjustavel = (typeof CAMPOS_AJUSTAVEIS)[number];
+
+export const TIPOS_DE_PERGUNTA = ['texto', 'sim_nao', 'escolha', 'numero'] as const;
+export type TipoDePergunta = (typeof TIPOS_DE_PERGUNTA)[number];
+
+export interface PerguntaDoFormulario {
+  /** Estável: a resposta casa com a pergunta mesmo que o texto dela mude. */
+  id: string;
+  tipo: TipoDePergunta;
+  rotulo: string;
+  ajuda: string | null;
+  obrigatoria: boolean;
+  /** Só na de escolha: 2 a 12 opções. */
+  opcoes: string[];
+}
+
+export interface FormularioDaTemporada {
+  campos: Record<CampoAjustavel, ModoDoCampo>;
+  perguntas: PerguntaDoFormulario[];
+}
+
+/** O formulário de julho de 2026 — o que vale quando a temporada não diz nada. */
+export const FORMULARIO_PADRAO: FormularioDaTemporada = {
+  campos: { dataNascimento: 'obrigatorio', coren: 'obrigatorio', email: 'opcional', localTrabalho: 'obrigatorio', cidade: 'obrigatorio' },
+  perguntas: [],
+};
+
+export const MAX_PERGUNTAS = 10;
+export const MAX_OPCOES = 12;
+const MAX_RESPOSTA_TEXTO = 500;
+
+const textoLimpo = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+
+/**
+ * O formulário gravado (JSON solto) → o formulário que vale. Nada gravado é o
+ * padrão; modo desconhecido vira o do padrão; pergunta sem texto, de tipo
+ * desconhecido, repetida ou de escolha com menos de 2 opções é descartada.
+ */
+export function formularioDaTemporada(gravado: unknown): FormularioDaTemporada {
+  const bruto = (gravado && typeof gravado === 'object' ? gravado : {}) as { campos?: unknown; perguntas?: unknown };
+  const camposBrutos = (bruto.campos && typeof bruto.campos === 'object' ? bruto.campos : {}) as Record<string, unknown>;
+  const campos = { ...FORMULARIO_PADRAO.campos };
+  for (const c of CAMPOS_AJUSTAVEIS) {
+    const modo = camposBrutos[c];
+    if (typeof modo === 'string' && (MODOS_DO_CAMPO as readonly string[]).includes(modo)) campos[c] = modo as ModoDoCampo;
+  }
+  const perguntas: PerguntaDoFormulario[] = [];
+  const ids = new Set<string>();
+  const rotulos = new Set<string>();
+  for (const p of Array.isArray(bruto.perguntas) ? bruto.perguntas : []) {
+    if (perguntas.length >= MAX_PERGUNTAS) break;
+    if (!p || typeof p !== 'object') continue;
+    const q = p as Record<string, unknown>;
+    const id = textoLimpo(q.id, 40);
+    const tipo = q.tipo as TipoDePergunta;
+    const rotulo = textoLimpo(q.rotulo, 120);
+    if (!/^[A-Za-z0-9_-]+$/.test(id) || ids.has(id)) continue;
+    if (!(TIPOS_DE_PERGUNTA as readonly string[]).includes(tipo)) continue;
+    if (!rotulo || rotulos.has(normalizarTexto(rotulo))) continue;
+    const opcoes = tipo === 'escolha'
+      ? limparComodidades((Array.isArray(q.opcoes) ? q.opcoes : []).map((o) => textoLimpo(o, 60))).slice(0, MAX_OPCOES)
+      : [];
+    if (tipo === 'escolha' && opcoes.length < 2) continue;
+    ids.add(id);
+    rotulos.add(normalizarTexto(rotulo));
+    perguntas.push({ id, tipo, rotulo, ajuda: textoLimpo(q.ajuda, 200) || null, obrigatoria: q.obrigatoria === true, opcoes });
+  }
+  return { campos, perguntas };
+}
+
+/** O formulário é o padrão? Então a coluna fica vazia (vazio = o de sempre). */
+export function ehFormularioPadrao(f: FormularioDaTemporada): boolean {
+  return f.perguntas.length === 0 && CAMPOS_AJUSTAVEIS.every((c) => f.campos[c] === FORMULARIO_PADRAO.campos[c]);
+}
+
+/**
+ * O que a diretoria mandou salvar, conferido. Diferente de `formularioDaTemporada`
+ * (que descarta calado o que não presta, para ler o gravado), aqui a recusa
+ * DIZ o que está errado — quem monta o formulário precisa saber.
+ */
+export function errosDoFormulario(
+  pedido: { perguntas?: readonly { id?: string; tipo?: string; rotulo?: string; opcoes?: readonly string[] | null }[] | null } | null | undefined,
+): string[] {
+  const perguntas = pedido?.perguntas ?? [];
+  if (perguntas.length > MAX_PERGUNTAS) return [`No máximo ${MAX_PERGUNTAS} perguntas no formulário.`];
+  const ids = new Set<string>();
+  const rotulos = new Set<string>();
+  for (const p of perguntas) {
+    const rotulo = textoLimpo(p.rotulo, 120);
+    if (!rotulo) return ['Toda pergunta do formulário precisa de um texto.'];
+    if (rotulos.has(normalizarTexto(rotulo))) return [`A pergunta "${rotulo}" aparece duas vezes no formulário.`];
+    rotulos.add(normalizarTexto(rotulo));
+    const id = textoLimpo(p.id, 40);
+    if (!/^[A-Za-z0-9_-]+$/.test(id) || ids.has(id)) return ['Há uma pergunta do formulário sem identificação — recarregue a página.'];
+    ids.add(id);
+    if (p.tipo === 'escolha') {
+      const opcoes = limparComodidades((p.opcoes ?? []).map((o) => textoLimpo(o, 60)));
+      if (opcoes.length < 2) return [`"${rotulo}": dê ao menos 2 opções para escolher.`];
+      if (opcoes.length > MAX_OPCOES) return [`"${rotulo}": no máximo ${MAX_OPCOES} opções.`];
+    }
+  }
+  return [];
+}
+
+/** Os dados do padrão como chegam na reserva (todos opcionais no DTO desde 24/12/2026). */
+export interface DadosDoCheckout {
+  dataNascimento?: string | null;
+  coren?: string | null;
+  email?: string | null;
+  localTrabalho1?: string | null;
+  localTrabalho2?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
+}
+
+const vazio = (v: string | null | undefined) => !(v ?? '').trim();
+
+/**
+ * O que falta no checkout PÚBLICO pelo formulário da temporada (null = nada).
+ * O DTO deixou estes campos opcionais para a temporada poder não pedi-los: a
+ * obrigação agora mora aqui — e no padrão eles continuam obrigatórios.
+ */
+export function faltaNoCheckout(f: FormularioDaTemporada, d: DadosDoCheckout): string | null {
+  const exige = (c: CampoAjustavel) => f.campos[c] === 'obrigatorio';
+  if (exige('dataNascimento') && vazio(d.dataNascimento)) return 'Informe a data de nascimento.';
+  if (exige('coren') && vazio(d.coren)) return 'Informe o número do COREN.';
+  if (exige('email') && vazio(d.email)) return 'Informe o e-mail.';
+  if (exige('localTrabalho') && vazio(d.localTrabalho1)) return 'Informe o local de trabalho.';
+  if (exige('cidade') && (vazio(d.cidade) || vazio(d.estado))) return 'Informe a cidade e a UF.';
+  return null;
+}
+
+/**
+ * Os valores que vão para as colunas. O que a temporada NÃO pergunta não é
+ * gravado nem se vier (o formulário da tela não o mostrou: seria dado que a
+ * pessoa não sabe que deu). Coluna obrigatória no banco recebe '' — e a
+ * comparação com o cadastro do filiado ignora valor vazio, então nunca propõe
+ * apagar o que o cadastro tem.
+ */
+export function valoresDoCheckout(f: FormularioDaTemporada | null, d: DadosDoCheckout) {
+  const pede = (c: CampoAjustavel) => !f || f.campos[c] !== 'oculto';
+  const texto = (v: string | null | undefined) => (v ?? '').trim();
+  return {
+    dataNascimento: pede('dataNascimento') ? d.dataNascimento || null : null,
+    coren: pede('coren') ? texto(d.coren) || null : null,
+    email: pede('email') ? texto(d.email) || null : null,
+    localTrabalho1: pede('localTrabalho') ? texto(d.localTrabalho1) : '',
+    localTrabalho2: pede('localTrabalho') ? texto(d.localTrabalho2) || null : null,
+    cidade: pede('cidade') ? texto(d.cidade) : '',
+    estado: pede('cidade') ? texto(d.estado).toUpperCase() : '',
+  };
+}
+
+/** Uma resposta gravada: com o texto da pergunta do dia. */
+export interface RespostaGravada {
+  id: string;
+  pergunta: string;
+  resposta: string;
+}
+
+/**
+ * As respostas às perguntas da temporada, conferidas e prontas para gravar.
+ * Pergunta obrigatória sem resposta, escolha fora das opções ou número que
+ * não é número → a frase do erro. Resposta a pergunta que não existe é
+ * ignorada; opcional em branco não entra.
+ */
+export function respostasDoCheckout(
+  f: FormularioDaTemporada,
+  bruto: Record<string, unknown> | null | undefined,
+): { respostas: RespostaGravada[]; erro: null } | { respostas: null; erro: string } {
+  const respostas: RespostaGravada[] = [];
+  for (const p of f.perguntas) {
+    const v = bruto?.[p.id];
+    let resposta = '';
+    if (p.tipo === 'texto') {
+      if (v != null && typeof v !== 'string') return { respostas: null, erro: `Resposta inválida em "${p.rotulo}".` };
+      const t = (v ?? '').trim();
+      if (t.length > MAX_RESPOSTA_TEXTO) return { respostas: null, erro: `"${p.rotulo}": no máximo ${MAX_RESPOSTA_TEXTO} letras.` };
+      resposta = t;
+    } else if (p.tipo === 'sim_nao') {
+      const n = typeof v === 'boolean' ? (v ? 'sim' : 'nao') : normalizarTexto(typeof v === 'string' ? v : '');
+      if (n && n !== 'sim' && n !== 'nao') return { respostas: null, erro: `Responda "${p.rotulo}" com sim ou não.` };
+      resposta = n === 'sim' ? 'Sim' : n === 'nao' ? 'Não' : '';
+    } else if (p.tipo === 'escolha') {
+      const n = normalizarTexto(typeof v === 'string' ? v : '');
+      const opcao = p.opcoes.find((o) => normalizarTexto(o) === n);
+      if (n && !opcao) return { respostas: null, erro: `"${p.rotulo}": escolha uma das opções.` };
+      resposta = opcao ?? '';
+    } else {
+      const t = typeof v === 'number' ? String(v) : typeof v === 'string' ? v.trim() : '';
+      if (t && !/^\d{1,3}$/.test(t)) return { respostas: null, erro: `"${p.rotulo}": informe um número de 0 a 999.` };
+      resposta = t ? String(Number(t)) : '';
+    }
+    if (!resposta) {
+      if (p.obrigatoria) return { respostas: null, erro: `Responda: ${p.rotulo}` };
+      continue;
+    }
+    respostas.push({ id: p.id, pergunta: p.rotulo, resposta });
+  }
+  return { respostas, erro: null };
+}
+
+/** As respostas gravadas (JSON solto) → a lista; o que não tiver a forma certa fica de fora. */
+export function respostasGravadas(gravado: unknown): RespostaGravada[] {
+  if (!Array.isArray(gravado)) return [];
+  return gravado
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
+    .map((r) => ({ id: String(r.id ?? ''), pergunta: String(r.pergunta ?? ''), resposta: String(r.resposta ?? '') }))
+    .filter((r) => r.pergunta && r.resposta);
+}
+
+/**
+ * As colunas das perguntas na planilha: as do formulário de hoje, na ordem
+ * dele, e depois as que só existem em respostas antigas (pergunta removida) —
+ * com o texto do dia em que foram respondidas.
+ */
+export function colunasDasPerguntas(f: FormularioDaTemporada, respostas: readonly RespostaGravada[][]): { id: string; titulo: string }[] {
+  const colunas = f.perguntas.map((p) => ({ id: p.id, titulo: p.rotulo }));
+  const vistos = new Set(colunas.map((c) => c.id));
+  for (const lista of respostas)
+    for (const r of lista)
+      if (!vistos.has(r.id)) {
+        vistos.add(r.id);
+        colunas.push({ id: r.id, titulo: r.pergunta });
+      }
+  return colunas;
 }

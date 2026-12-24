@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  Loader2, Download, Snowflake, Fan, Ban, UserPlus, Ticket,
+  Loader2, Download, Ban, UserPlus, Ticket,
   AlertTriangle, X, CheckCircle2, ArrowLeft, ExternalLink, Eye, FileText, FileDown,
   ChevronDown, Mail, Phone, MapPin, Table2, UserCog, CalendarClock, Save, Clock, Users,
   Settings2, CalendarRange, BedDouble,
@@ -22,13 +22,14 @@ import {
   getPainelAdmin, setStatusTemporada, cancelarReserva, executarSorteio,
   definirDataSorteio,
   formatarPeriodoLote, formatarDataHoraLote, FORMACAO_LABEL, mascaraCpf,
-  AVISO_NOSHOW_24H, prazoCancelamento24h,
-  LotePainel, Ocupante, TemporadaResumo, FormacaoColonia,
+  AVISO_NOSHOW_24H, prazoCancelamento24h, acomodacaoDoOcupante,
+  LotePainel, Ocupante, TemporadaResumo, FormacaoColonia, QuartoDisp,
 } from '@/lib/colonia';
 import {
-  intervaloDaTemporada, nomeDaAcomodacao, noitesEntre, resumoDasUnidades, rotuloClimatizacao,
-  rotuloNoites, tituloDoSorteio, vagasDeSorteio,
+  acomodacaoDe, intervaloDaTemporada, noitesEntre, resumoDasUnidades,
+  rotuloNoites, tituloDoSorteio, unidadeDaConfiguracao, vagasDeSorteio,
 } from '@/lib/colonia-temporada';
+import { ChipsDeComodidades, LinhaDasCamas, iconeDoTipo } from '@/components/colonia/comodidades';
 import { useAuth } from '@/lib/auth';
 import { podeEditar } from '@/lib/permissoes';
 import { gerarComprovantePdf, ComprovanteInfo } from '@/lib/colonia-comprovante';
@@ -55,6 +56,8 @@ type ParticipanteDetalhe = {
   cidade: string;
   estado: string;
   createdAt: string | null;
+  /** As respostas às perguntas da temporada (desde 24/12/2026). */
+  respostas?: { id: string; pergunta: string; resposta: string }[];
   filiadoId: string | null;
   filiadoCandidatos: number;
   sincronizadoEm: string | null;
@@ -83,10 +86,13 @@ export default function ColoniaGestaoPage() {
   const t = data?.temporada;
   const { user } = useAuth();
   const pode = podeEditar(user?.role, user?.permissoes, 'colonia');
-  const unidade = t?.unidadeNome || 'Quarto';
   // As vagas de sorteio da temporada (julho: o quarto 6) — nenhuma, nada de sorteio na tela.
-  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos));
-  const tituloSorteio = tituloDoSorteio(vagas, unidade);
+  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos), (q: QuartoDisp) => acomodacaoDe(q, t));
+  const tituloSorteio = tituloDoSorteio(vagas);
+  // A reserva a cancelar é de vaga de sorteio? Então quem assume é o suplente, não o público.
+  const loteDoConfirmar = confirmar ? (data?.lotes ?? []).find((l) => l.ocupacao.some((o) => o.reservaId === confirmar.reservaId)) : undefined;
+  const confirmarDeSorteio = loteDoConfirmar?.quartos.find((q) => q.numero === confirmar?.quartoNumero)?.modoReserva === 'SORTEIO_OU_MANUAL';
+  const acomodacaoDoConfirmar = confirmar ? acomodacaoDoOcupante(confirmar, t) : null;
 
   const toggle = useMutation({
     mutationFn: (novo: 'ATIVA' | 'INATIVA') => setStatusTemporada(t!.id, novo),
@@ -195,7 +201,7 @@ export default function ColoniaGestaoPage() {
                   </a>
                 </div>
               </div>
-              <ExportarMenu temporadaId={t.id} campanha={t.nome} lotes={data!.lotes} unidade={unidade} />
+              <ExportarMenu temporadaId={t.id} campanha={t.nome} lotes={data!.lotes} temporada={t} />
             </CardContent>
           </Card>
 
@@ -218,14 +224,14 @@ export default function ColoniaGestaoPage() {
                 Esta temporada ainda não tem lotes.
                 {pode && (
                   <Link href={`/colonia-admin/${t.id}/configurar`}>
-                    <Button><Settings2 className="h-4 w-4" /> Configurar lotes e {unidade.toLowerCase()}s</Button>
+                    <Button><Settings2 className="h-4 w-4" /> Configurar lotes e acomodações</Button>
                   </Link>
                 )}
               </CardContent>
             </Card>
           )}
           {data!.lotes.map((l) => (
-            <LoteAdmin key={l.lote.id} l={l} unidade={unidade} tituloSorteio={tituloSorteio}
+            <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloSorteio}
               onCancelar={(oc) => setConfirmar(oc)}
               onDetalhes={(oc) => setDetalhe({ ocupante: oc, lote: l.lote, campanha: t.nome })}
               onDetalheParticipante={setParticipante}
@@ -239,7 +245,7 @@ export default function ColoniaGestaoPage() {
 
       {/* Modal alocação manual (autocomplete /api/admin/filiados/buscar) */}
       {alocar && (
-        <AlocarManualModal loteId={alocar.loteId} loteNumero={alocar.numero} quartos={alocar.quartos} sorteioInscritos={alocar.sorteioInscritos} unidade={unidade}
+        <AlocarManualModal loteId={alocar.loteId} loteNumero={alocar.numero} quartos={alocar.quartos} sorteioInscritos={alocar.sorteioInscritos} temporada={t}
           onClose={() => setAlocar(null)} onSuccess={() => { setAlocar(null); invalidar(); }} />
       )}
 
@@ -252,9 +258,11 @@ export default function ColoniaGestaoPage() {
               <h3 className="font-bold">Cancelar reserva</h3>
             </div>
             <p className="text-sm text-muted-foreground">
-              Cancelar a reserva de <strong>{confirmar.nomeCompleto}</strong> ({nomeDaAcomodacao(unidade, confirmar.quartoNumero)} —{' '}
-              {rotuloClimatizacao(confirmar.climatizacao)}). A vaga voltará a ficar
-              <strong> disponível ao público na mesma categoria</strong> imediatamente.
+              Cancelar a reserva de <strong>{confirmar.nomeCompleto}</strong> ({acomodacaoDoConfirmar?.nome}
+              {acomodacaoDoConfirmar?.comodidades.length ? ` — ${acomodacaoDoConfirmar.comodidades.slice(0, 3).join(', ')}` : ''}).{' '}
+              {confirmarDeSorteio
+                ? <>É vaga do sorteio: se houver suplente na fila, <strong>o próximo assume na hora</strong>.</>
+                : <>A vaga volta a ficar <strong>disponível ao público</strong> imediatamente.</>}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <Button variant="outline" onClick={() => setConfirmar(null)}>Voltar</Button>
@@ -270,7 +278,7 @@ export default function ColoniaGestaoPage() {
       {sorteioModal && (
         <DrawModal
           titulo={tituloSorteio ?? 'Sorteio'}
-          unidade={unidade}
+          unidade={t?.unidadeNome || 'Quarto'}
           lote={sorteioModal.lote}
           inscritos={sorteioModal.inscritos}
           onRealizar={() => executarSorteio(sorteioModal.lote.id)}
@@ -357,9 +365,9 @@ function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onO
   );
 }
 
-function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar }: {
+function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar }: {
   l: LotePainel;
-  unidade: string;
+  temporada: TemporadaResumo;
   tituloSorteio: string | null;
   onCancelar: (oc: Ocupante) => void;
   onDetalhes: (oc: Ocupante) => void;
@@ -404,7 +412,7 @@ function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalh
                 onCancelar={() => onCancelar(o)}
                 onDetalhes={() => onDetalhes(o)}
                 onSincronizar={onSincronizar}
-                unidade={unidade}
+                temporada={temporada}
               />
             ))}
           </div>
@@ -422,7 +430,7 @@ function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalh
             </div>
             {sorteioCheio ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <CheckCircle2 className="h-4 w-4" /> {vagasSorteio.length === 1 ? `${nomeDaAcomodacao(unidade, vagasSorteio[0].numero)} já ocupado.` : 'Vagas do sorteio já ocupadas.'}
+                <CheckCircle2 className="h-4 w-4" /> {vagasSorteio.length === 1 ? `A vaga do sorteio (${acomodacaoDe(vagasSorteio[0], temporada).nome}) já está ocupada.` : 'As vagas do sorteio já estão ocupadas.'}
               </p>
             ) : l.inscritos.length === 0 ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground"><AlertTriangle className="h-4 w-4" /> Sorteio aberto, aguardando inscritos.</p>
@@ -439,7 +447,7 @@ function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalh
                         id: i.id, titulo: `Inscrito no ${(tituloSorteio ?? 'sorteio').replace(/^Sorteio/, 'sorteio')}`,
                         nomeCompleto: i.nomeCompleto, cpf: i.cpf, coren: i.coren, formacao: i.formacao,
                         telefone: i.telefone, email: i.email, localTrabalho1: i.localTrabalho1, localTrabalho2: i.localTrabalho2,
-                        cidade: i.cidade, estado: i.estado, createdAt: i.createdAt,
+                        cidade: i.cidade, estado: i.estado, createdAt: i.createdAt, respostas: i.respostas,
                         filiadoId: i.filiadoId, filiadoCandidatos: i.filiadoCandidatos, sincronizadoEm: i.sincronizadoEm,
                       })}>
                       <Eye className="h-4 w-4" />
@@ -469,7 +477,7 @@ function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalh
                       id: s.id, titulo: `Suplente ${s.posicao}º — fila do sorteio`,
                       nomeCompleto: s.nomeCompleto, cpf: s.cpf, coren: s.coren, formacao: s.formacao,
                       telefone: s.telefone, email: s.email, localTrabalho1: s.localTrabalho1, localTrabalho2: s.localTrabalho2,
-                      cidade: s.cidade, estado: s.estado, createdAt: s.createdAt,
+                      cidade: s.cidade, estado: s.estado, createdAt: s.createdAt, respostas: s.respostas,
                       filiadoId: s.filiadoId, filiadoCandidatos: s.filiadoCandidatos, sincronizadoEm: s.sincronizadoEm,
                     })}>
                     <Eye className="h-4 w-4" />
@@ -485,26 +493,25 @@ function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalh
 }
 
 /** Card de um hóspede/ocupante do lote (substitui a antiga tabela horizontal). */
-function OcupanteCard({ o, unidade, onCancelar, onDetalhes, onSincronizar }: {
+function OcupanteCard({ o, temporada, onCancelar, onDetalhes, onSincronizar }: {
   o: Ocupante;
-  unidade: string;
+  temporada: TemporadaResumo;
   onCancelar: () => void;
   onDetalhes: () => void;
   onSincronizar: (arg: SyncArg) => void;
 }) {
-  const ar = o.climatizacao === 'AR_CONDICIONADO';
+  const d = acomodacaoDoOcupante(o, temporada);
+  const Icone = iconeDoTipo(d.tipo);
   const locais = [o.localTrabalho1, o.localTrabalho2].filter(Boolean).join(' · ') || '—';
   return (
     <div className="flex flex-col gap-3 rounded-xl border bg-card p-4">
-      {/* Cabeçalho: quarto + origem */}
+      {/* Cabeçalho: a acomodação (nome + o que tem) + origem */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          {ar
-            ? <Snowflake className="h-5 w-5 shrink-0 text-sky-600 dark:text-sky-400" />
-            : <Fan className="h-5 w-5 shrink-0 text-brand-600 dark:text-brand-400" />}
-          <div className="min-w-0 leading-tight">
-            <div className="font-semibold">{nomeDaAcomodacao(unidade, o.quartoNumero)}</div>
-            <div className="text-xs text-muted-foreground">{rotuloClimatizacao(o.climatizacao)}</div>
+        <div className="flex min-w-0 items-start gap-2">
+          <Icone className="mt-0.5 h-5 w-5 shrink-0 text-brand-600 dark:text-brand-400" />
+          <div className="min-w-0 space-y-1 leading-tight">
+            <div className="break-words font-semibold">{d.nome}</div>
+            <ChipsDeComodidades comodidades={d.comodidades} pequeno />
           </div>
         </div>
         <Badge className={
@@ -595,12 +602,13 @@ function ParticipanteModal({ p, onSincronizar, onClose }: {
             <InfoCampo rotulo="Formação" valor={FORMACAO_LABEL[p.formacao]} />
             <InfoCampo rotulo="Telefone" valor={p.telefone} />
             <InfoCampo rotulo="E-mail" valor={p.email ?? '—'} />
-            <InfoCampo rotulo="Cidade / Estado" valor={`${p.cidade} / ${p.estado}`} />
+            <InfoCampo rotulo="Cidade / Estado" valor={cidadeEstado(p.cidade, p.estado)} />
             <div className="sm:col-span-2">
               <InfoCampo rotulo="Locais de trabalho" valor={locais} />
             </div>
             {inscritoEm && <InfoCampo rotulo="Inscrito em" valor={inscritoEm} />}
           </dl>
+          <RespostasDoFormulario respostas={p.respostas} />
         </div>
       </div>
     </div>
@@ -611,7 +619,7 @@ function ParticipanteModal({ p, onSincronizar, onClose }: {
 // Menu de exportação: CSV + Relatório Completo (PDF) + Relatório por Lote (PDF)
 // ---------------------------------------------------------------------------
 
-function ExportarMenu({ temporadaId, campanha, lotes, unidade }: { temporadaId: string; campanha: string; lotes: LotePainel[]; unidade: string }) {
+function ExportarMenu({ temporadaId, campanha, lotes, temporada }: { temporadaId: string; campanha: string; lotes: LotePainel[]; temporada: TemporadaResumo }) {
   const [aberto, setAberto] = useState(false);
   const [picker, setPicker] = useState(false);
   const [gerando, setGerando] = useState(false);
@@ -653,7 +661,7 @@ function ExportarMenu({ temporadaId, campanha, lotes, unidade }: { temporadaId: 
           </button>
           <button
             className={itemCls}
-            onClick={() => { setAberto(false); comGerando(() => gerarRelatorioCompletoPdf(campanha, lotes, unidade)); }}
+            onClick={() => { setAberto(false); comGerando(() => gerarRelatorioCompletoPdf(campanha, lotes, temporada)); }}
           >
             <FileText className="h-4 w-4 text-brand-700 dark:text-brand-400" /> Baixar Relatório Completo (PDF)
           </button>
@@ -680,7 +688,7 @@ function ExportarMenu({ temporadaId, campanha, lotes, unidade }: { temporadaId: 
                 <button
                   key={l.lote.id}
                   className="flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm transition-colors hover:border-brand-600 hover:bg-muted"
-                  onClick={() => { setPicker(false); comGerando(() => gerarRelatorioLotePdf(campanha, l, unidade)); }}
+                  onClick={() => { setPicker(false); comGerando(() => gerarRelatorioLotePdf(campanha, l, temporada)); }}
                 >
                   <span className="font-medium">Lote {l.lote.numero}</span>
                   <span className="text-xs text-muted-foreground">{l.ocupacao.length} hóspede(s)</span>
@@ -707,28 +715,31 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
   onClose: () => void;
 }) {
   const [gerando, setGerando] = useState(false);
-  const ar = o.climatizacao === 'AR_CONDICIONADO';
+  const d = acomodacaoDoOcupante(o, temporada);
+  const Icone = iconeDoTipo(d.tipo);
   const prazo = prazoCancelamento24h(o.createdAt);
 
   async function baixarComprovante() {
     setGerando(true);
     try {
+      // O MESMO comprovante que o filiado baixou (24/12/2026): com o prazo de
+      // cancelamento, as respostas e o "Bom saber" da temporada.
       const info: ComprovanteInfo = {
         protocolo: o.reservaId,
-        tipo: ar ? 'AR' : 'VENTILADOR',
+        tipo: 'RESERVA',
         campanha,
         nome: o.nomeCompleto,
         cpf: o.cpf,
         loteNumero: lote.numero,
         dataInicio: lote.dataInicio,
         dataFim: lote.dataFim,
-        quartoNumero: o.quartoNumero,
-        climatizacao: o.climatizacao,
-        unidadeNome: temporada.unidadeNome,
-        estrutura: temporada.estrutura,
+        acomodacao: d,
         local: temporada.local
           ? { nome: temporada.local.nome, cidade: temporada.local.cidade, mapaUrl: temporada.local.mapaUrl }
           : null,
+        criadoEm: o.createdAt,
+        respostas: o.respostas ?? [],
+        avisos: temporada.avisos ?? [],
       };
       await gerarComprovantePdf(info);
     } catch {
@@ -753,20 +764,27 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
         <div className="flex items-start justify-between border-b p-5">
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-muted p-2">
-              {ar ? <Snowflake className="h-6 w-6 text-sky-600 dark:text-sky-400" /> : <Fan className="h-6 w-6 text-brand-600 dark:text-brand-400" />}
+              <Icone className="h-6 w-6 text-brand-600 dark:text-brand-400" />
             </div>
-            <div>
-              <h3 className="font-semibold leading-tight">{o.nomeCompleto}</h3>
-              <p className="text-xs text-muted-foreground">Lote {lote.numero} · {nomeDaAcomodacao(temporada.unidadeNome, o.quartoNumero)} — {rotuloClimatizacao(o.climatizacao)}</p>
+            <div className="min-w-0">
+              <h3 className="break-words font-semibold leading-tight">{o.nomeCompleto}</h3>
+              <p className="text-xs text-muted-foreground">Lote {lote.numero} · {d.nome}</p>
             </div>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose}><X className="h-4 w-4" /></Button>
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
-          <div className="rounded-lg border bg-muted/40 p-3 text-sm">
+          <div className="space-y-2 rounded-lg border bg-muted/40 p-3 text-sm">
             <p><span className="text-muted-foreground">Check-in:</span> <strong>{formatarDataHoraLote(lote.dataInicio)}</strong></p>
             <p><span className="text-muted-foreground">Check-out:</span> <strong>{formatarDataHoraLote(lote.dataFim)}</strong></p>
+            {(d.comodidades.length > 0 || d.camas || d.capacidade || d.detalhe) && (
+              <div className="space-y-1.5 border-t pt-2">
+                <ChipsDeComodidades comodidades={d.comodidades} pequeno />
+                <LinhaDasCamas d={d} />
+                {d.detalhe && <p className="text-xs italic">{d.detalhe}</p>}
+              </div>
+            )}
           </div>
 
           {/* Prazo de cancelamento (Termo de No-Show) */}
@@ -799,10 +817,12 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
             <Campo rotulo="Formação" valor={FORMACAO_LABEL[o.formacao]} />
             <Campo rotulo="Telefone" valor={o.telefone} Icon={Phone} />
             <Campo rotulo="E-mail" valor={o.email} Icon={Mail} />
-            <Campo rotulo="Cidade / Estado" valor={`${o.cidade} / ${o.estado}`} Icon={MapPin} />
+            <Campo rotulo="Cidade / Estado" valor={cidadeEstado(o.cidade, o.estado)} Icon={MapPin} />
             <Campo rotulo="Local de trabalho 1" valor={o.localTrabalho1} />
             <Campo rotulo="Local de trabalho 2" valor={o.localTrabalho2} />
           </div>
+
+          <RespostasDoFormulario respostas={o.respostas} />
 
           <div>
             <Badge className={
@@ -825,16 +845,39 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
   );
 }
 
+/** "Teresina / PI"; o que a temporada não pediu fica de fora ('' gravado) — e nada, "—". */
+function cidadeEstado(cidade: string | null | undefined, estado: string | null | undefined): string {
+  return [cidade, estado].filter((x) => x && x.trim()).join(' / ') || '—';
+}
+
+/** As respostas às perguntas da temporada, com o texto da pergunta do dia em que foram dadas. */
+function RespostasDoFormulario({ respostas }: { respostas?: { id: string; pergunta: string; resposta: string }[] }) {
+  if (!respostas?.length) return null;
+  return (
+    <section className="rounded-lg border p-3">
+      <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Respostas do formulário</h4>
+      <dl className="space-y-2 text-sm">
+        {respostas.map((r) => (
+          <div key={r.id}>
+            <dt className="text-xs text-muted-foreground">{r.pergunta}</dt>
+            <dd className="whitespace-pre-line break-words font-medium">{r.resposta}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Resumo da temporada: onde, quando e quais acomodações (23/12/2026)
 // ---------------------------------------------------------------------------
 
 function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaResumo; lotes: LotePainel[]; pode: boolean }) {
-  const unidade = temporada.unidadeNome || 'Quarto';
   const inicio = lotes.length ? lotes.reduce((a, b) => (a.lote.dataInicio <= b.lote.dataInicio ? a : b)).lote.dataInicio : null;
   const fim = lotes.length ? lotes.reduce((a, b) => (a.lote.dataFim >= b.lote.dataFim ? a : b)).lote.dataFim : null;
   // A lista de acomodações é a mesma em todos os lotes: a do primeiro basta.
-  const unidades = (lotes[0]?.quartos ?? []).map((q) => ({ numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva }));
+  const unidades = (lotes[0]?.quartos ?? []).map((q) =>
+    unidadeDaConfiguracao(q, { unidadeNome: temporada.unidadeNome, estruturaUnidade: temporada.estrutura }));
   const local = temporada.local;
   const onde = [local?.nome, local?.cidade].filter(Boolean).join(' · ');
 
@@ -860,7 +903,7 @@ function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaRes
             : <span className="text-muted-foreground">Sem lotes</span>}
         </Linha>
         <Linha Icon={BedDouble} rotulo="Acomodações">
-          {unidades.length ? resumoDasUnidades(unidades, unidade) : <span className="text-muted-foreground">Nenhuma ainda</span>}
+          {unidades.length ? resumoDasUnidades(unidades) : <span className="text-muted-foreground">Nenhuma ainda</span>}
         </Linha>
         {pode && (!onde || !lotes.length || !unidades.length) && (
           <p className="text-xs text-muted-foreground md:col-span-3">

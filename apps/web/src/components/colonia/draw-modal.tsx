@@ -33,6 +33,7 @@ export function DrawModal({
 }: {
   /** "Sorteio do Chalé 6 (Ventilador)" / "Sorteio de 2 chalés". */
   titulo?: string;
+  /** Só para a API anterior, que não manda o nome da acomodação contemplada. */
   unidade?: string;
   lote: { numero: number; dataInicio: string; dataFim: string };
   inscritos: InscritoSorteio[];
@@ -207,7 +208,7 @@ export function DrawModal({
                   <div className="flex items-center gap-2 text-brand-800 dark:text-brand-400">
                     <Trophy className="h-5 w-5" />
                     <span className="text-xs font-bold uppercase tracking-wide">
-                      Contemplado(a){todos.length > 1 && v.quartoNumero ? ` · ${unidade} ${v.quartoNumero}` : ''}
+                      Contemplado(a){todos.length > 1 && v.quartoNumero ? ` · ${v.quartoNome ?? `${unidade} ${v.quartoNumero}`}` : ''}
                     </span>
                   </div>
                   <p className="mt-1.5 text-xl font-bold">{nome(v.nomeCompleto)}</p>

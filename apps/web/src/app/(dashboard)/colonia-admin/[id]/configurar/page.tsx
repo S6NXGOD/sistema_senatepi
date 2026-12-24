@@ -13,7 +13,8 @@ import {
 import {
   ConfiguracaoTemporada, TemporadaPayload, atualizarTemporada, enviarFotoTemporada, getConfiguracao,
 } from '@/lib/colonia';
-import { partesTeresina, regraDaAnterior } from '@/lib/colonia-temporada';
+import { unidadeDaConfiguracao } from '@/lib/colonia-temporada';
+import { formularioDaTemporada } from '@/lib/colonia-formulario';
 import { useAuth } from '@/lib/auth';
 import { podeEditar } from '@/lib/permissoes';
 
@@ -65,7 +66,7 @@ export default function ConfigurarTemporadaPage() {
   });
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 xl:max-w-[1500px]">
       <CabecalhoDaTemporada
         voltarHref={voltar}
         migalha={cfg.data?.temporada.nome ?? 'Temporada'}
@@ -99,7 +100,6 @@ export default function ConfigurarTemporadaPage() {
 function estadoDaTemporada(c: ConfiguracaoTemporada): EstadoInicial {
   const t = c.temporada;
   const periodos = [...c.periodos].sort((a, b) => a.numero - b.numero || Date.parse(a.dataInicio) - Date.parse(b.dataInicio));
-  const primeiro = [...periodos].sort((a, b) => Date.parse(a.dataInicio) - Date.parse(b.dataInicio))[0];
   return {
     nome: t.nome,
     slug: t.slug,
@@ -109,9 +109,11 @@ function estadoDaTemporada(c: ConfiguracaoTemporada): EstadoInicial {
     localMapaUrl: t.localMapaUrl ?? '',
     unidadeNome: t.unidadeNome || 'Quarto',
     estruturaUnidade: t.estruturaUnidade ?? '',
-    unidades: [...c.unidades].sort((a, b) => a.numero - b.numero),
+    unidades: [...c.unidades].sort((a, b) => a.numero - b.numero).map((u) => unidadeDaConfiguracao(u, t)),
     periodos: periodos.map((p) => ({ id: p.id, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim, travado: p.travado })),
-    regra: { primeiroCheckin: primeiro ? partesTeresina(primeiro.dataInicio).data : '', ...regraDaAnterior(periodos) },
     fotoUrl: t.fotoUrl,
+    avisos: t.avisos ?? '',
+    formulario: formularioDaTemporada(t.formulario),
+    dataSorteio: t.dataSorteio,
   };
 }

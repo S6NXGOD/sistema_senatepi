@@ -1,18 +1,31 @@
 import {
-  FORMACAO_LABEL, formatarDataHoraLote, mascaraCpf, LotePainel, Ocupante,
+  FORMACAO_LABEL, acomodacaoDoOcupante, formatarDataHoraLote, mascaraCpf,
+  type ApresentacaoTemporada, type LotePainel, type Ocupante,
 } from './colonia';
 import {
   VERDE, CINZA, MARGEM, carregarLogo, desenharCabecalhoSync, desenharRodapeGeracao,
 } from './pdf-institucional';
+import { paraAFontePadrao } from './pdf-graficos';
 
 const slug = (s: string) => s.replace(/\s+/g, '-').replace(/[^\w-]/g, '').toLowerCase();
 
 function origemLabel(o: Ocupante): string {
   return o.alocacaoManual ? 'Manual' : o.origem === 'SORTEIO' ? 'Sorteio' : 'Direta';
 }
-/** "Chalé 3 · Ar" — a acomodação é da temporada (julho: "Quarto 6 · Ventilador"). */
-function quartoLabel(o: Ocupante, unidade: string): string {
-  return `${unidade} ${o.quartoNumero} · ${o.climatizacao === 'AR_CONDICIONADO' ? 'Ar' : 'Ventilador'}`;
+type TemporadaDoRelatorio = Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null | undefined;
+
+/**
+ * "Chalé 3 · Ar-condicionado, TV" — o nome e o que tem (julho: "Quarto 6 ·
+ * Ventilador"). Dois itens bastam para a recepção saber qual é qual.
+ */
+export function quartoLabel(o: Ocupante, temporada: TemporadaDoRelatorio): string {
+  const d = acomodacaoDoOcupante(o, temporada);
+  return d.comodidades.length ? `${d.nome} · ${d.comodidades.slice(0, 2).join(', ')}` : d.nome;
+}
+
+/** Na ordem das acomodações: a lista de conferência segue os quartos, não a hora da reserva. */
+function emOrdem(ocupacao: Ocupante[]): Ocupante[] {
+  return [...ocupacao].sort((a, b) => a.quartoNumero - b.quartoNumero);
 }
 
 interface OpcoesRelatorio {
@@ -37,8 +50,10 @@ async function construir(opts: OpcoesRelatorio): Promise<void> {
     startY: 52,
     margin: { top: 40, left: MARGEM, right: MARGEM, bottom: 18 },
     head: [opts.head],
+    // Nomes e o que tem são escritos pela diretoria: o que a fonte do PDF não
+    // desenha (seta, emoji) embaralharia a célula inteira.
     body: opts.body.length
-      ? opts.body
+      ? opts.body.map((linha: any[]) => linha.map((c) => (typeof c === 'string' ? paraAFontePadrao(c) : c)))
       : [[{ content: 'Nenhum hóspede registrado.', colSpan: opts.head.length, styles: { halign: 'center', textColor: CINZA } }]],
     theme: 'grid',
     headStyles: { fillColor: VERDE, textColor: 255, fontStyle: 'bold', fontSize: 8 },
@@ -54,7 +69,7 @@ async function construir(opts: OpcoesRelatorio): Promise<void> {
   doc.setTextColor(...CINZA);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(opts.subtitulo, MARGEM, 44, { maxWidth: pageW - MARGEM * 2 - 60 });
+  doc.text(paraAFontePadrao(opts.subtitulo), MARGEM, 44, { maxWidth: pageW - MARGEM * 2 - 60 });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(opts.totalLabel, pageW - MARGEM, 44, { align: 'right' });
@@ -64,15 +79,15 @@ async function construir(opts: OpcoesRelatorio): Promise<void> {
 }
 
 /** Relatório completo: todos os hóspedes de todos os lotes da campanha. */
-export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePainel[], unidade = 'Quarto'): Promise<void> {
+export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePainel[], temporada?: TemporadaDoRelatorio): Promise<void> {
   let total = 0;
   const body: any[] = [];
   lotes.forEach((l) => {
-    l.ocupacao.forEach((o) => {
+    emOrdem(l.ocupacao).forEach((o) => {
       total += 1;
       body.push([
         String(l.lote.numero),
-        quartoLabel(o, unidade),
+        quartoLabel(o, temporada),
         o.nomeCompleto,
         mascaraCpf(o.cpf),
         o.coren ?? '—',
@@ -87,16 +102,22 @@ export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePai
     titulo: 'Relatório de Hóspedes',
     subtitulo: campanha,
     totalLabel: `Total de hóspedes: ${total}`,
-    head: ['Lote', unidade, 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
+    head: ['Lote', 'Acomodação', 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
     body,
     arquivo: `relatorio-colonia-${slug(campanha)}.pdf`,
   });
 }
 
+/** "Colônia de Julho 2026 — Lote 2 · Check-in … · Check-out …" — só com letras que a fonte do PDF desenha. */
+export function subtituloDoLote(campanha: string, lote: Pick<LotePainel, 'lote'>): string {
+  // Sem "→": a fonte do PDF não tem a seta, e a linha inteira saía embaralhada.
+  return `${campanha} — Lote ${lote.lote.numero} · Check-in ${formatarDataHoraLote(lote.lote.dataInicio)} · Check-out ${formatarDataHoraLote(lote.lote.dataFim)}`;
+}
+
 /** Relatório de um lote específico (ideal para a conferência física no check-in). */
-export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel, unidade = 'Quarto'): Promise<void> {
-  const body = lote.ocupacao.map((o) => [
-    quartoLabel(o, unidade),
+export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel, temporada?: TemporadaDoRelatorio): Promise<void> {
+  const body = emOrdem(lote.ocupacao).map((o) => [
+    quartoLabel(o, temporada),
     o.nomeCompleto,
     mascaraCpf(o.cpf),
     o.coren ?? '—',
@@ -107,9 +128,9 @@ export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel, 
   ]);
   await construir({
     titulo: `Relatório do Lote ${lote.lote.numero}`,
-    subtitulo: `${campanha} — Lote ${lote.lote.numero}: ${formatarDataHoraLote(lote.lote.dataInicio)} → ${formatarDataHoraLote(lote.lote.dataFim)}`,
+    subtitulo: subtituloDoLote(campanha, lote),
     totalLabel: `Hóspedes no lote: ${lote.ocupacao.length}`,
-    head: [unidade, 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
+    head: ['Acomodação', 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
     body,
     arquivo: `relatorio-colonia-lote-${lote.lote.numero}.pdf`,
   });

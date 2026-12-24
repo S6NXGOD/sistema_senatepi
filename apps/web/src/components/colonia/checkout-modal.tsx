@@ -1,50 +1,47 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
 import { toast } from 'sonner';
 import {
-  X, Loader2, ShieldCheck, Snowflake, Fan, Ticket, CheckCircle2, FileDown,
-  CalendarCheck2, CalendarX2, BedDouble,
+  X, Loader2, ShieldCheck, Ticket, CheckCircle2, FileDown, Eye,
+  CalendarCheck2, CalendarX2, type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 import {
-  FORMACAO_OPCOES, SUFIXO_COREN, AVISO_LEGAL_RESERVA, fraseDaEstrutura, rotuloCategoria,
-  ApresentacaoTemporada, Climatizacao, formatarDataHoraLote, mascaraCpf, mascaraTelefone, montarCoren,
+  FORMACAO_OPCOES, SUFIXO_COREN,
+  ApresentacaoTemporada, CheckoutPayload, QuartoDisp, formatarDataHoraLote, mascaraCpf, mascaraTelefone, montarCoren,
   postReservaDireta, postSorteio, soDigitos,
 } from '@/lib/colonia';
-import { nomeDaAcomodacao, rotuloClimatizacao } from '@/lib/colonia-temporada';
-import { gerarComprovantePdf, montarTextoCompartilhamento, AVISO_APRESENTAR, ComprovanteInfo } from '@/lib/colonia-comprovante';
+import { acomodacaoDe, type DescricaoDaUnidade } from '@/lib/colonia-temporada';
+import {
+  esquemaDoCheckout, formularioDaTemporada, respostasDoFormulario, respostasParaEnviar, valoresIniciaisDoCheckout,
+  type CampoAjustavel, type PerguntaDoFormulario, type ValoresDoCheckout,
+} from '@/lib/colonia-formulario';
+import {
+  gerarComprovantePdf, montarTextoCompartilhamento, planoDoComprovante, ComprovanteInfo,
+} from '@/lib/colonia-comprovante';
+import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } from './comodidades';
+import { ComprovanteEmTela } from './comprovante-em-tela';
 
-export type TipoCheckout = 'AR' | 'VENTILADOR' | 'SORTEIO';
+/** Reserva direta (de uma opção: "Chalé com ar") ou inscrição no sorteio. */
+export type TipoCheckout = 'RESERVA' | 'SORTEIO';
 
-const schema = z.object({
-  nomeCompleto: z.string().min(3, 'Informe o nome completo'),
-  cpf: z.string().refine((v) => soDigitos(v).length === 11, 'CPF inválido'),
-  dataNascimento: z.string().min(1, 'Informe a data de nascimento'),
-  telefone: z.string().refine((v) => [10, 11].includes(soDigitos(v).length), 'Telefone inválido'),
-  coren: z.string().refine((v) => {
-    const d = soDigitos(v);
-    return d.length >= 1 && d.length <= 6;
-  }, 'Informe o número do COREN (1 a 6 dígitos)'),
-  email: z.string().email('E-mail inválido').optional().or(z.literal('')),
-  formacao: z.enum(['ENFERMEIRO', 'TECNICO', 'AUXILIAR']),
-  localTrabalho1: z.string().min(2, 'Informe o local de trabalho'),
-  localTrabalho2: z.string().optional(),
-  cidade: z.string().min(2, 'Informe a cidade'),
-  estado: z.string().min(2, 'UF'),
-  aceiteTermoNoShow: z.literal(true, { errorMap: () => ({ message: 'É necessário aceitar o termo' }) }),
-  consentimentoLgpd: z.literal(true, { errorMap: () => ({ message: 'É necessário autorizar o uso dos dados' }) }),
-});
-type FormData = z.infer<typeof schema>;
+/** A opção que o filiado tocou — o título e o que ela é. */
+export interface OpcaoDoCheckout extends Omit<DescricaoDaUnidade, 'nome'> {
+  titulo: string;
+  destaque: string | null;
+}
 
-/** O cabeçalho diz a acomodação da TEMPORADA ("Reserva — Chalé com Ar-condicionado"). */
-function cabecalho(tipo: TipoCheckout, unidade: string, vagaDoSorteio?: string | null): { titulo: string; icon: any; cor: string } {
-  if (tipo === 'AR') return { titulo: `Reserva — ${rotuloCategoria('AR_CONDICIONADO', unidade)}`, icon: Snowflake, cor: 'text-sky-600 dark:text-sky-400' };
-  if (tipo === 'VENTILADOR') return { titulo: `Reserva — ${rotuloCategoria('VENTILADOR', unidade)}`, icon: Fan, cor: 'text-brand-600 dark:text-brand-400' };
+/** O cabeçalho diz a opção escolhida ("Reserva — Chalé com ar-condicionado"). */
+function cabecalho(tipo: TipoCheckout, opcao?: OpcaoDoCheckout, vagaDoSorteio?: string | null): { titulo: string; icon: LucideIcon; cor: string } {
+  if (tipo === 'RESERVA') {
+    const icon = opcao?.destaque ? iconeDaComodidade(opcao.destaque) : iconeDoTipo(opcao?.tipo);
+    return { titulo: `Reserva — ${opcao?.titulo ?? 'Acomodação'}`, icon, cor: 'text-brand-700 dark:text-brand-400' };
+  }
   return { titulo: `Inscrição no Sorteio${vagaDoSorteio ? ` — ${vagaDoSorteio}` : ''}`, icon: Ticket, cor: 'text-amber-600 dark:text-amber-400' };
 }
 
@@ -55,6 +52,13 @@ export interface LoteCheckout {
   dataFim: string;
 }
 
+/**
+ * O FORMULÁRIO DA RESERVA. Desde 24/12/2026 ele é o que a TEMPORADA pede
+ * (`temporada.formulario`): campos do padrão podem ser opcionais ou nem
+ * aparecer, e a temporada pode ter perguntas dela. Sem formulário (a API
+ * anterior), é o de sempre. Com `previa`, nada vai ao servidor: a diretoria
+ * preenche e vê o comprovante de exemplo.
+ */
 export function CheckoutModal({
   slug,
   campanha,
@@ -63,82 +67,123 @@ export function CheckoutModal({
   lote,
   tipo,
   quarto,
+  opcao,
+  quartosDoLote = [],
+  previa = false,
   onClose,
   onReservado,
 }: {
   slug: string;
   campanha: string;
-  /** Acomodação, estrutura e lugar da temporada (comprovante e textos). */
+  /** O lugar, os avisos e o formulário da temporada. */
   temporada?: ApresentacaoTemporada;
-  /** "Chalé 6 (Ventilador)" — a vaga de quem entra na fila do sorteio. */
+  /** "Quarto 6 (Ventilador)" — a vaga de quem entra na fila do sorteio. */
   vagaDoSorteio?: string | null;
   lote: LoteCheckout;
   tipo: TipoCheckout;
-  quarto?: { id: string; numero: number; climatizacao: Climatizacao };
+  /** A primeira livre da opção — o servidor pode dar outra igual, se esta for tomada no mesmo segundo. */
+  quarto?: QuartoDisp;
+  opcao?: OpcaoDoCheckout;
+  /** As acomodações do lote: para dizer qual coube, se o servidor trocar. */
+  quartosDoLote?: QuartoDisp[];
+  /** Prévia da configuração: nada é gravado. */
+  previa?: boolean;
   onClose: () => void;
   onReservado: () => void;
 }) {
+  const formulario = useMemo(() => formularioDaTemporada(temporada?.formulario), [temporada?.formulario]);
+  const schema = useMemo(() => esquemaDoCheckout(formulario), [formulario]);
   const [enviando, setEnviando] = useState(false);
   const [sucesso, setSucesso] = useState<ComprovanteInfo | null>(null);
   const {
     register, control, watch, handleSubmit, formState: { errors },
-  } = useForm<FormData>({
+  } = useForm<ValoresDoCheckout>({
     resolver: zodResolver(schema),
-    defaultValues: { formacao: 'ENFERMEIRO' },
+    defaultValues: valoresIniciaisDoCheckout(formulario),
   });
   const formacaoAtual = watch('formacao');
+  const modo = (c: CampoAjustavel) => formulario.campos[c];
+  const pede = (c: CampoAjustavel) => modo(c) !== 'oculto';
+  /** "Data de nascimento *" no obrigatório, "E-mail (opcional)" no opcional. */
+  const rotulo = (texto: string, c: CampoAjustavel) => (modo(c) === 'obrigatorio' ? `${texto} *` : `${texto} (opcional)`);
+  const erroDaResposta = (id: string) => (errors.respostas as Record<string, { message?: string }> | undefined)?.[id]?.message;
 
-  const unidade = temporada?.unidadeNome || 'Quarto';
-  const estrutura = fraseDaEstrutura(temporada);
-  const cab = cabecalho(tipo, unidade, vagaDoSorteio);
+  const cab = cabecalho(tipo, opcao, vagaDoSorteio);
   const Icon = cab.icon;
 
-  async function onSubmit(d: FormData) {
+  async function onSubmit(d: ValoresDoCheckout) {
+    const texto = (v?: string) => (v ?? '').trim();
+    const respostas = respostasParaEnviar(formulario, d.respostas);
+    // O que a temporada não pergunta não vai — e só vai o que foi preenchido.
+    const payload: CheckoutPayload = {
+      nomeCompleto: d.nomeCompleto.trim(),
+      cpf: soDigitos(d.cpf),
+      telefone: d.telefone,
+      formacao: d.formacao,
+      aceiteTermoNoShow: true,
+      consentimentoLgpd: true,
+      ...(pede('dataNascimento') && d.dataNascimento ? { dataNascimento: d.dataNascimento } : {}),
+      ...(pede('coren') && soDigitos(d.coren ?? '') ? { coren: montarCoren(d.coren ?? '', d.formacao) } : {}),
+      ...(pede('email') && texto(d.email) ? { email: texto(d.email) } : {}),
+      ...(pede('localTrabalho') && texto(d.localTrabalho1) ? { localTrabalho1: texto(d.localTrabalho1) } : {}),
+      ...(pede('localTrabalho') && texto(d.localTrabalho2) ? { localTrabalho2: texto(d.localTrabalho2) } : {}),
+      ...(pede('cidade') && texto(d.cidade) ? { cidade: texto(d.cidade) } : {}),
+      ...(pede('cidade') && texto(d.estado) ? { estado: texto(d.estado).toUpperCase() } : {}),
+      // Só quando há pergunta: a API anterior recusaria o campo.
+      ...(respostas ? { respostas } : {}),
+    };
+    const comum = {
+      tipo,
+      campanha,
+      nome: payload.nomeCompleto,
+      cpf: payload.cpf,
+      loteNumero: lote.numero,
+      dataInicio: lote.dataInicio,
+      dataFim: lote.dataFim,
+      vagaDoSorteio,
+      local: temporada?.local
+        ? { nome: temporada.local.nome, cidade: temporada.local.cidade, mapaUrl: temporada.local.mapaUrl }
+        : null,
+      respostas: respostasDoFormulario(formulario, d.respostas),
+      avisos: temporada?.avisos ?? [],
+    } as const;
+
+    if (previa) {
+      setSucesso({
+        ...comum,
+        protocolo: 'PRÉVIA',
+        acomodacao: tipo === 'SORTEIO' || !quarto ? null : acomodacaoDe(quarto, temporada),
+        criadoEm: new Date().toISOString(),
+        exemplo: true,
+      });
+      return;
+    }
+
     setEnviando(true);
     try {
-      const payload = {
-        nomeCompleto: d.nomeCompleto,
-        cpf: soDigitos(d.cpf),
-        dataNascimento: d.dataNascimento,
-        telefone: d.telefone,
-        coren: montarCoren(d.coren, d.formacao),
-        email: d.email || undefined,
-        formacao: d.formacao,
-        localTrabalho1: d.localTrabalho1,
-        localTrabalho2: d.localTrabalho2 || undefined,
-        cidade: d.cidade,
-        estado: d.estado.toUpperCase(),
-        aceiteTermoNoShow: true,
-        consentimentoLgpd: true,
-      };
       const res = tipo === 'SORTEIO'
         ? await postSorteio({ ...payload, slug, loteId: lote.id })
         : await postReservaDireta({ ...payload, slug, loteId: lote.id, quartoId: quarto!.id });
 
+      // Na disputa o servidor pode ter dado OUTRA acomodação igual: o
+      // comprovante diz a que de fato coube (`quartoId` da resposta).
+      const coube = tipo === 'SORTEIO'
+        ? undefined
+        : quartosDoLote.find((q) => q.id === (res as { quartoId?: string })?.quartoId) ?? quarto;
       setSucesso({
-        protocolo: (res as any)?.id ?? '—',
-        tipo,
-        campanha,
-        nome: payload.nomeCompleto,
-        cpf: payload.cpf,
-        loteNumero: lote.numero,
-        dataInicio: lote.dataInicio,
-        dataFim: lote.dataFim,
-        quartoNumero: tipo === 'SORTEIO' ? undefined : quarto?.numero,
-        climatizacao: tipo === 'SORTEIO' ? undefined : quarto?.climatizacao,
-        unidadeNome: unidade,
-        estrutura: temporada?.estrutura,
-        vagaDoSorteio,
-        local: temporada?.local
-          ? { nome: temporada.local.nome, cidade: temporada.local.cidade, mapaUrl: temporada.local.mapaUrl }
-          : null,
+        ...comum,
+        protocolo: (res as { id?: string })?.id ?? '—',
+        acomodacao: coube ? acomodacaoDe(coube, temporada) : null,
+        criadoEm: (res as { createdAt?: string })?.createdAt ?? new Date().toISOString(),
       });
       onReservado();
     } catch (e: any) {
       const msg = e?.response?.status === 429
         ? 'Muitas tentativas em pouco tempo. Aguarde um instante e tente novamente.'
         : e?.response?.data?.message ?? 'Não foi possível concluir. Tente novamente.';
-      toast.error(msg);
+      toast.error(Array.isArray(msg) ? msg[0] : msg);
+      // Acabou a opção no meio do caminho: as vagas da página se atualizam.
+      if (e?.response?.status === 409) onReservado();
     } finally {
       setEnviando(false);
     }
@@ -168,6 +213,7 @@ export function CheckoutModal({
         {sucesso ? (
           <SucessoView
             info={sucesso}
+            previa={previa}
             onBaixarPdf={() => {
               gerarComprovantePdf(sucesso).catch(() => toast.error('Não foi possível gerar o comprovante.'));
             }}
@@ -186,25 +232,33 @@ export function CheckoutModal({
                   <p className="text-xs text-muted-foreground">Lote {lote.numero}</p>
                 </div>
               </div>
-              <Button variant="ghost" size="icon" onClick={onClose}><X className="h-4 w-4" /></Button>
+              <Button variant="ghost" size="icon" onClick={onClose} aria-label="Fechar"><X className="h-4 w-4" /></Button>
             </div>
 
+            {previa && (
+              <p className="flex items-center gap-2 border-b border-amber-300 bg-amber-50 px-5 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-200">
+                <Eye className="h-3.5 w-3.5 shrink-0" /> Prévia: preencha à vontade — nada é gravado.
+              </p>
+            )}
+
             <form onSubmit={handleSubmit(onSubmit)} className="flex-1 space-y-4 overflow-y-auto p-5">
-              {/* Resumo do lote/quarto + estrutura (visível em todos os quartos) */}
-              <div className="rounded-lg border bg-muted/40 p-3 text-sm">
+              {/* Resumo: as datas e o que a opção escolhida tem — confere antes de preencher */}
+              <div className="space-y-2 rounded-lg border bg-muted/40 p-3 text-sm">
                 <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                   <span className="flex items-center gap-1.5"><CalendarCheck2 className="h-4 w-4 text-brand-600 dark:text-brand-400" /> {formatarDataHoraLote(lote.dataInicio)}</span>
                   <span className="flex items-center gap-1.5"><CalendarX2 className="h-4 w-4 text-brand-600 dark:text-brand-400" /> {formatarDataHoraLote(lote.dataFim)}</span>
                 </div>
-                {estrutura && (
-                  <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
-                    <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {estrutura}
-                  </p>
+                {tipo === 'RESERVA' && opcao && (
+                  <>
+                    <ChipsDeComodidades comodidades={opcao.comodidades} pequeno />
+                    <LinhaDasCamas d={opcao} />
+                    {opcao.detalhe && <p className="text-xs italic">{opcao.detalhe}</p>}
+                  </>
                 )}
               </div>
 
               <Campo label="Nome completo *" erro={errors.nomeCompleto?.message}>
-                <Input {...register('nomeCompleto')} placeholder="Seu nome" />
+                <Input {...register('nomeCompleto')} placeholder="Seu nome" autoComplete="name" />
               </Campo>
 
               <div className="grid grid-cols-2 gap-3">
@@ -215,55 +269,77 @@ export function CheckoutModal({
                 </Campo>
                 <Campo label="Telefone *" erro={errors.telefone?.message}>
                   <Controller name="telefone" control={control} render={({ field }) => (
-                    <Input inputMode="numeric" placeholder="(86) 90000-0000" value={field.value ?? ''} onChange={(e) => field.onChange(mascaraTelefone(e.target.value))} />
+                    <Input inputMode="numeric" placeholder="(86) 90000-0000" autoComplete="tel" value={field.value ?? ''} onChange={(e) => field.onChange(mascaraTelefone(e.target.value))} />
                   )} />
                 </Campo>
               </div>
 
-              <Campo label="Data de nascimento *" erro={errors.dataNascimento?.message}>
-                <Input type="date" {...register('dataNascimento')} />
-              </Campo>
+              {pede('dataNascimento') && (
+                <Campo label={rotulo('Data de nascimento', 'dataNascimento')} erro={errors.dataNascimento?.message}>
+                  <Input type="date" {...register('dataNascimento')} />
+                </Campo>
+              )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className={cn('grid gap-3', pede('coren') ? 'grid-cols-2' : 'grid-cols-1')}>
                 <Campo label="Formação *" erro={errors.formacao?.message}>
-                  <select className="h-12 w-full rounded-md border border-input md:h-10 bg-background px-3 text-base md:text-sm" {...register('formacao')}>
+                  <select className="h-12 w-full rounded-md border border-input bg-background px-3 text-base md:h-10 md:text-sm" {...register('formacao')}>
                     {FORMACAO_OPCOES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
                   </select>
                 </Campo>
-                <Campo label="Número do COREN *" erro={errors.coren?.message}>
-                  <div className="flex items-stretch">
-                    <Controller name="coren" control={control} render={({ field }) => (
-                      <Input inputMode="numeric" placeholder="123456" className="rounded-r-none"
-                        value={field.value ?? ''} onChange={(e) => field.onChange(soDigitos(e.target.value).slice(0, 6))} />
-                    )} />
-                    <span className="inline-flex items-center rounded-r-md border border-l-0 border-input bg-muted px-3 text-sm font-medium text-muted-foreground">
-                      -{SUFIXO_COREN[formacaoAtual]}
-                    </span>
-                  </div>
-                </Campo>
+                {pede('coren') && (
+                  <Campo label={rotulo('Número do COREN', 'coren')} erro={errors.coren?.message}>
+                    <div className="flex items-stretch">
+                      <Controller name="coren" control={control} render={({ field }) => (
+                        <Input inputMode="numeric" placeholder="123456" className="rounded-r-none"
+                          value={field.value ?? ''} onChange={(e) => field.onChange(soDigitos(e.target.value).slice(0, 6))} />
+                      )} />
+                      <span className="inline-flex items-center rounded-r-md border border-l-0 border-input bg-muted px-3 text-sm font-medium text-muted-foreground">
+                        -{SUFIXO_COREN[formacaoAtual]}
+                      </span>
+                    </div>
+                  </Campo>
+                )}
               </div>
 
-              <Campo label="E-mail" erro={errors.email?.message}>
-                <Input type="email" {...register('email')} placeholder="seu@email.com" />
-              </Campo>
+              {pede('email') && (
+                <Campo label={modo('email') === 'obrigatorio' ? 'E-mail *' : 'E-mail'} erro={errors.email?.message}>
+                  <Input type="email" {...register('email')} placeholder="seu@email.com" autoComplete="email" />
+                </Campo>
+              )}
 
-              <Campo label="Local de trabalho 1 *" erro={errors.localTrabalho1?.message}>
-                <Input {...register('localTrabalho1')} placeholder="Instituição / Empresa" />
-              </Campo>
-              <Campo label="Local de trabalho 2 (opcional)">
-                <Input {...register('localTrabalho2')} placeholder="Instituição / Empresa" />
-              </Campo>
+              {pede('localTrabalho') && (
+                <>
+                  <Campo label={modo('localTrabalho') === 'obrigatorio' ? 'Local de trabalho 1 *' : 'Local de trabalho (opcional)'} erro={errors.localTrabalho1?.message}>
+                    <Input {...register('localTrabalho1')} placeholder="Instituição / Empresa" />
+                  </Campo>
+                  <Campo label="Local de trabalho 2 (opcional)">
+                    <Input {...register('localTrabalho2')} placeholder="Instituição / Empresa" />
+                  </Campo>
+                </>
+              )}
 
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <Campo label="Cidade *" erro={errors.cidade?.message}>
-                    <Input {...register('cidade')} placeholder="Cidade" />
+              {pede('cidade') && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <Campo label={rotulo('Cidade', 'cidade')} erro={errors.cidade?.message}>
+                      <Input {...register('cidade')} placeholder="Cidade" autoComplete="address-level2" />
+                    </Campo>
+                  </div>
+                  <Campo label={modo('cidade') === 'obrigatorio' ? 'UF *' : 'UF'} erro={errors.estado?.message}>
+                    <Input maxLength={2} {...register('estado')} placeholder="PI" />
                   </Campo>
                 </div>
-                <Campo label="UF *" erro={errors.estado?.message}>
-                  <Input maxLength={2} {...register('estado')} placeholder="PI" />
-                </Campo>
-              </div>
+              )}
+
+              {/* As perguntas da temporada (24/12/2026) */}
+              {formulario.perguntas.length > 0 && (
+                <fieldset className="space-y-4 rounded-lg border p-3">
+                  <legend className="px-1 text-xs font-semibold text-muted-foreground">Sobre a sua estadia</legend>
+                  {formulario.perguntas.map((p) => (
+                    <PerguntaDoCheckout key={p.id} p={p} control={control} register={register} erro={erroDaResposta(p.id)} />
+                  ))}
+                </fieldset>
+              )}
 
               {/* Termo de Responsabilidade (Código Civil - Lei 10.406/2002) */}
               <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/20">
@@ -292,88 +368,126 @@ export function CheckoutModal({
 }
 
 // ---------------------------------------------------------------------------
-// Tela de sucesso — Reserva Confirmada
+// Uma pergunta da temporada, do jeito do tipo dela
+// ---------------------------------------------------------------------------
+
+function PerguntaDoCheckout({ p, control, register, erro }: {
+  p: PerguntaDoFormulario;
+  control: any;
+  register: any;
+  erro?: string;
+}) {
+  const nome = `respostas.${p.id}`;
+  const titulo = (
+    <span className="block text-sm font-medium">
+      {p.rotulo}{p.obrigatoria ? ' *' : <span className="font-normal text-muted-foreground"> (opcional)</span>}
+    </span>
+  );
+  const ajuda = p.ajuda && <span className="block text-xs text-muted-foreground">{p.ajuda}</span>;
+
+  if (p.tipo === 'texto')
+    return (
+      <label className="block space-y-1">
+        {titulo}
+        {ajuda}
+        <textarea
+          rows={2}
+          maxLength={500}
+          {...register(nome)}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-base shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+        />
+        {erro && <span className="block text-xs text-red-500">{erro}</span>}
+      </label>
+    );
+
+  if (p.tipo === 'numero')
+    return (
+      <label className="block space-y-1">
+        {titulo}
+        {ajuda}
+        <Controller name={nome} control={control} render={({ field }) => (
+          <Input inputMode="numeric" className="w-28" placeholder="0"
+            value={field.value ?? ''} onChange={(e) => field.onChange(soDigitos(e.target.value).slice(0, 3))} />
+        )} />
+        {erro && <span className="block text-xs text-red-500">{erro}</span>}
+      </label>
+    );
+
+  const opcoes = p.tipo === 'sim_nao' ? ['Sim', 'Não'] : p.opcoes;
+  return (
+    <div role="group" aria-label={p.rotulo} className="space-y-1">
+      {titulo}
+      {ajuda}
+      <Controller name={nome} control={control} render={({ field }) => (
+        <div className="flex flex-wrap gap-2">
+          {opcoes.map((o) => (
+            <button
+              key={o}
+              type="button"
+              aria-pressed={field.value === o}
+              onClick={() => field.onChange(field.value === o && !p.obrigatoria ? '' : o)}
+              className={cn(
+                'min-h-10 rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
+                field.value === o
+                  ? 'border-brand-700 bg-brand-800 text-white'
+                  : 'border-input text-foreground hover:bg-muted',
+              )}
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+      )} />
+      {erro && <span className="block text-xs text-red-500">{erro}</span>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tela de sucesso — o comprovante, como vai no PDF
 // ---------------------------------------------------------------------------
 
 function SucessoView({
-  info, onBaixarPdf, onCompartilhar, onFechar,
+  info, previa, onBaixarPdf, onCompartilhar, onFechar,
 }: {
   info: ComprovanteInfo;
+  previa: boolean;
   onBaixarPdf: () => void;
   onCompartilhar: () => void;
   onFechar: () => void;
 }) {
   const sorteio = info.tipo === 'SORTEIO';
+  const plano = useMemo(() => planoDoComprovante(info), [info]);
   return (
-    <div className="flex flex-col overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Faixa de sucesso */}
       <div className="flex items-center justify-between border-b bg-brand-800 p-5 text-white">
         <div className="flex items-center gap-3">
           <CheckCircle2 className="h-7 w-7" />
           <div>
             <h3 className="font-bold leading-tight">{sorteio ? 'Inscrição Confirmada!' : 'Reserva Confirmada!'}</h3>
-            <p className="text-xs text-white/85">Protocolo {info.protocolo}</p>
+            <p className="text-xs text-white/85">{previa ? 'Prévia — nada foi gravado' : `Protocolo ${plano.protocolo}`}</p>
           </div>
         </div>
-        <Button variant="ghost" size="icon" className="text-white hover:bg-white/15" onClick={onFechar}><X className="h-4 w-4" /></Button>
+        <Button variant="ghost" size="icon" className="text-white hover:bg-white/15" onClick={onFechar} aria-label="Fechar"><X className="h-4 w-4" /></Button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-5">
-        {/* Detalhes */}
-        <div className="space-y-2 rounded-lg border p-4 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">Lote</span>
-            <span className="font-semibold">Lote {info.loteNumero}</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-muted-foreground"><CalendarCheck2 className="h-4 w-4" /> Check-in</span>
-            <span className="text-right font-medium">{formatarDataHoraLote(info.dataInicio)}</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-muted-foreground"><CalendarX2 className="h-4 w-4" /> Check-out</span>
-            <span className="text-right font-medium">{formatarDataHoraLote(info.dataFim)}</span>
-          </div>
-          <div className="flex items-center justify-between gap-2 border-t pt-2">
-            <span className="text-muted-foreground">{info.unidadeNome || 'Quarto'}</span>
-            <span className="text-right font-semibold">
-              {sorteio || !info.climatizacao
-                ? `${info.vagaDoSorteio ?? 'Vaga do sorteio'} — por sorteio`
-                : `${nomeDaAcomodacao(info.unidadeNome, info.quartoNumero)} — ${rotuloClimatizacao(info.climatizacao)}`}
-            </span>
-          </div>
-          {info.local && (
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-muted-foreground">Local</span>
-              <span className="text-right font-medium">{[info.local.nome, info.local.cidade].filter(Boolean).join(' — ')}</span>
-            </div>
-          )}
-          {fraseDaEstrutura({ unidadeNome: info.unidadeNome, estrutura: info.estrutura }) && (
-            <p className="flex items-start gap-1.5 border-t pt-2 text-xs text-muted-foreground">
-              <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {fraseDaEstrutura({ unidadeNome: info.unidadeNome, estrutura: info.estrutura })}
-            </p>
-          )}
-        </div>
+      <div className="flex-1 space-y-3 overflow-y-auto bg-muted/40 p-4">
+        <p className="text-center text-xs text-muted-foreground">Este é o seu comprovante. Baixe e apresente na chegada.</p>
+        <ComprovanteEmTela plano={plano} />
+      </div>
 
-        {/* Destaque: baixe e apresente na chegada */}
-        <div className="flex items-start gap-2 rounded-lg border border-brand-600/50 bg-brand-50 p-3 text-xs font-medium text-brand-900 dark:bg-brand-900/20 dark:text-brand-300">
-          <FileDown className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{AVISO_APRESENTAR}</span>
-        </div>
-
-        {/* Aviso legal obrigatório em destaque */}
-        <div className="rounded-lg border-2 border-amber-400 bg-amber-50 p-3 dark:bg-amber-950/20">
-          <p className="text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">Atenção</p>
-          <p className="mt-1 text-xs leading-relaxed text-amber-900 dark:text-amber-200">{AVISO_LEGAL_RESERVA}</p>
-        </div>
-
-        {/* Ações */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button variant="outline" onClick={onBaixarPdf}>
-            <FileDown className="h-4 w-4" /> Baixar Comprovante (PDF)
+      {/* Ações — sempre à mão, embaixo */}
+      <div className="space-y-2 border-t bg-card p-4">
+        <div className={cn('grid grid-cols-1 gap-2', !previa && 'sm:grid-cols-2')}>
+          <Button onClick={onBaixarPdf}>
+            <FileDown className="h-4 w-4" /> {previa ? 'Baixar o PDF de exemplo' : 'Baixar comprovante (PDF)'}
           </Button>
-          <Button className="bg-[#25D366] text-white hover:bg-[#20bd5a]" onClick={onCompartilhar}>
-            <WhatsAppGlyph className="h-4 w-4" /> Compartilhar no WhatsApp
-          </Button>
+          {!previa && (
+            <Button className="bg-[#25D366] text-white hover:bg-[#20bd5a]" onClick={onCompartilhar}>
+              <WhatsAppGlyph className="h-4 w-4" /> Compartilhar no WhatsApp
+            </Button>
+          )}
         </div>
         <Button variant="ghost" className="w-full" onClick={onFechar}>Concluir</Button>
       </div>

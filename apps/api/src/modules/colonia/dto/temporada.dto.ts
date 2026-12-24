@@ -12,13 +12,16 @@ import {
   IsOptional,
   IsString,
   Length,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { ClimatizacaoQuarto, ModoReservaQuarto } from '@prisma/client';
-import { NOMES_DE_UNIDADE } from '../colonia-regras';
+import {
+  MAX_OPCOES, MAX_PERGUNTAS, MODOS_DO_CAMPO, NOMES_DE_UNIDADE, TIPOS_DE_ACOMODACAO, TIPOS_DE_PERGUNTA,
+} from '../colonia-regras';
 
 /**
  * A CONFIGURAÇÃO DA TEMPORADA PELA TELA (23/12/2026).
@@ -43,17 +46,103 @@ export class PeriodoDto {
 }
 
 export class UnidadeDto {
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ example: 1, description: 'Identifica a acomodação em todos os lotes (interno; a tela mostra o nome).' })
   @IsInt() @Min(1) @Max(999)
   numero: number;
 
-  @ApiProperty({ enum: ClimatizacaoQuarto })
-  @IsEnum(ClimatizacaoQuarto)
-  climatizacao: ClimatizacaoQuarto;
+  /**
+   * A tela anterior manda; desde 24/12/2026 o servidor deriva do "o que tem"
+   * (com ar-condicionado → AR_CONDICIONADO) sempre que vier o `tipo`.
+   */
+  @ApiPropertyOptional({ enum: ClimatizacaoQuarto })
+  @IsOptional() @IsEnum(ClimatizacaoQuarto)
+  climatizacao?: ClimatizacaoQuarto;
 
   @ApiProperty({ enum: ModoReservaQuarto })
   @IsEnum(ModoReservaQuarto)
   modoReserva: ModoReservaQuarto;
+
+  // ---- O que a acomodação é (24/12/2026). Sem `tipo` = a tela anterior. ----
+
+  @ApiPropertyOptional({ enum: TIPOS_DE_ACOMODACAO, example: 'Chalé' })
+  @IsOptional() @IsIn([...TIPOS_DE_ACOMODACAO], { message: 'Cada acomodação é Quarto, Apartamento ou Chalé.' })
+  tipo?: string;
+
+  @ApiPropertyOptional({ example: 'Chalé 2', description: 'Como a recepção chama. Vazio → "<tipo> <número>".' })
+  @IsOptional() @IsString() @MaxLength(40, { message: 'O nome de cada acomodação tem no máximo 40 letras.' })
+  nome?: string;
+
+  @ApiPropertyOptional({ type: [String], example: ['Ar-condicionado', 'TV', 'Frigobar'] })
+  @IsOptional() @IsArray()
+  @ArrayMaxSize(15, { message: 'No máximo 15 itens no que tem cada acomodação.' })
+  @IsString({ each: true })
+  @MaxLength(40, { each: true, message: 'Cada item do que tem a acomodação: no máximo 40 letras.' })
+  comodidades?: string[];
+
+  @ApiPropertyOptional({ example: 6, description: 'Até quantas pessoas. Vazio = não informado.' })
+  @IsOptional() @IsInt({ message: 'A lotação é um número de pessoas.' })
+  @Min(1, { message: 'A lotação é de ao menos 1 pessoa.' }) @Max(30, { message: 'A lotação vai até 30 pessoas.' })
+  capacidade?: number | null;
+
+  @ApiPropertyOptional({ example: '2 de casal e 1 de solteiro' })
+  @IsOptional() @IsString() @MaxLength(200, { message: 'As camas: no máximo 200 letras.' })
+  camas?: string | null;
+
+  @ApiPropertyOptional({ example: 'De frente para o mar', description: 'Uma linha do que só ela tem.' })
+  @IsOptional() @IsString() @MaxLength(120, { message: 'O detalhe de cada acomodação: no máximo 120 letras.' })
+  detalhe?: string | null;
+}
+
+// ---- O formulário da reserva (24/12/2026) ----
+
+const MODO_INVALIDO = { message: 'Cada campo do formulário é obrigatório, opcional ou não perguntado.' };
+
+export class CamposDoFormularioDto {
+  @ApiPropertyOptional({ enum: MODOS_DO_CAMPO }) @IsOptional() @IsIn([...MODOS_DO_CAMPO], MODO_INVALIDO) dataNascimento?: string;
+  @ApiPropertyOptional({ enum: MODOS_DO_CAMPO }) @IsOptional() @IsIn([...MODOS_DO_CAMPO], MODO_INVALIDO) coren?: string;
+  @ApiPropertyOptional({ enum: MODOS_DO_CAMPO }) @IsOptional() @IsIn([...MODOS_DO_CAMPO], MODO_INVALIDO) email?: string;
+  @ApiPropertyOptional({ enum: MODOS_DO_CAMPO }) @IsOptional() @IsIn([...MODOS_DO_CAMPO], MODO_INVALIDO) localTrabalho?: string;
+  @ApiPropertyOptional({ enum: MODOS_DO_CAMPO }) @IsOptional() @IsIn([...MODOS_DO_CAMPO], MODO_INVALIDO) cidade?: string;
+}
+
+export class PerguntaDto {
+  @ApiProperty({ example: 'p_pet', description: 'Estável: a resposta casa com a pergunta mesmo que o texto mude.' })
+  @IsString() @Matches(/^[A-Za-z0-9_-]{1,40}$/, { message: 'Há uma pergunta do formulário sem identificação — recarregue a página.' })
+  id: string;
+
+  @ApiProperty({ enum: TIPOS_DE_PERGUNTA })
+  @IsIn([...TIPOS_DE_PERGUNTA], { message: 'Cada pergunta é de texto, sim ou não, escolha ou número.' })
+  tipo: string;
+
+  @ApiProperty({ example: 'Vai levar animal de estimação?' })
+  @IsString() @MaxLength(120, { message: 'O texto de cada pergunta: no máximo 120 letras.' })
+  rotulo: string;
+
+  @ApiPropertyOptional({ example: 'Só cães de pequeno porte.' })
+  @IsOptional() @IsString() @MaxLength(200, { message: 'A explicação de cada pergunta: no máximo 200 letras.' })
+  ajuda?: string | null;
+
+  @ApiPropertyOptional() @IsOptional() @IsBoolean()
+  obrigatoria?: boolean;
+
+  @ApiPropertyOptional({ type: [String], example: ['P', 'M', 'G'] })
+  @IsOptional() @IsArray()
+  @ArrayMaxSize(MAX_OPCOES, { message: `No máximo ${MAX_OPCOES} opções por pergunta.` })
+  @IsString({ each: true })
+  @MaxLength(60, { each: true, message: 'Cada opção: no máximo 60 letras.' })
+  opcoes?: string[];
+}
+
+export class FormularioDto {
+  @ApiPropertyOptional({ type: CamposDoFormularioDto })
+  @IsOptional() @ValidateNested() @Type(() => CamposDoFormularioDto)
+  campos?: CamposDoFormularioDto;
+
+  @ApiPropertyOptional({ type: [PerguntaDto] })
+  @IsOptional() @IsArray()
+  @ArrayMaxSize(MAX_PERGUNTAS, { message: `No máximo ${MAX_PERGUNTAS} perguntas no formulário.` })
+  @ValidateNested({ each: true }) @Type(() => PerguntaDto)
+  perguntas?: PerguntaDto[];
 }
 
 export class ConfigTemporadaDto {
@@ -88,6 +177,19 @@ export class ConfigTemporadaDto {
   @ApiPropertyOptional({ example: '2 camas de casal, 1 de solteiro e suporte para redes' })
   @IsOptional() @IsString() @MaxLength(300, { message: 'O que tem em cada acomodação: no máximo 300 letras.' })
   estruturaUnidade?: string | null;
+
+  /**
+   * "Bom saber antes de ir" — um por linha. AUSENTE fica como está (a tela de
+   * antes não manda); null ou vazio apaga.
+   */
+  @ApiPropertyOptional({ example: 'Leve roupa de cama e toalha\nNão é permitido animal de estimação' })
+  @IsOptional() @IsString() @MaxLength(1500, { message: 'O "Bom saber antes de ir": no máximo 1.500 letras.' })
+  avisos?: string | null;
+
+  /** O formulário da reserva. AUSENTE fica como está; null volta ao padrão. */
+  @ApiPropertyOptional({ type: FormularioDto })
+  @IsOptional() @ValidateNested() @Type(() => FormularioDto)
+  formulario?: FormularioDto | null;
 
   @ApiProperty({ type: [PeriodoDto] })
   @IsArray()

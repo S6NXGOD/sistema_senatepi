@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
-  CalendarRange, MapPin, BedDouble, Link2, Snowflake, Fan, Ticket, Lock, Plus, Trash2,
-  ImagePlus, Loader2, Minus, RotateCcw, Navigation, Camera, Eraser, ArrowLeft, PencilLine, type LucideIcon,
+  CalendarRange, MapPin, BedDouble, Link2, Lock, ClipboardList, FileText, Eye,
+  ImagePlus, Loader2, Navigation, Camera, Eraser, ArrowLeft, type LucideIcon,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,24 +14,38 @@ import { cn } from '@/lib/utils';
 import { tenant } from '@/tenant.config';
 import type { TemporadaPayload } from '@/lib/colonia';
 import {
-  NOMES_DE_UNIDADE, PeriodoConfig, RegraDePeriodos, UnidadeConfig,
-  gerarPeriodos, isoTeresina, momentoCurto, noitesEntre, nomeSugerido, partesTeresina,
-  plural, problemasDosPeriodos, renumerar, resumoDasUnidades, rotuloDoPeriodo, rotuloNoites, slugDoNome,
-  slugValido, somarDias,
+  PeriodoConfig, UnidadeConfig,
+  agruparEmCartoes, fraseDosLotes, nomeRepetido, nomeSugeridoDosLotes, padraoDosLotes, palavrasDaTemporada,
+  problemasDosPeriodos, rotuloDoPeriodo, slugDoNome, slugValido, unidadesParaSalvar,
 } from '@/lib/colonia-temporada';
+import {
+  ehFormularioPadrao, formularioParaSalvar, problemasDoFormulario, type FormularioDaTemporada,
+} from '@/lib/colonia-formulario';
+import { linhasDoTexto, rascunhoDaPrevia, type AbaDaPrevia } from '@/lib/colonia-previa';
+import { Campo } from './campos-temporada';
+import { QuandoDaTemporada } from './quando-temporada';
+import { AcomodacoesDaTemporada } from './acomodacoes-temporada';
+import { FormularioDaReserva } from './formulario-temporada';
+import { PreviaDaTemporada, usePreviaAoLado } from './previa-da-temporada';
 
 /**
  * O FORMULÁRIO DA TEMPORADA (23/12/2026) — o mesmo para criar e para editar.
  *
- * Quatro perguntas, na ordem em que a diretoria pensa: QUANDO (escolhe o
- * primeiro check-in e os períodos saem sozinhos), ONDE (lugar, foto, mapa),
- * COMO (chalés ou quartos, com ar ou ventilador, de reserva ou de sorteio) e,
- * por último, o NOME e o LINK — que se preenchem sozinhos a partir da data.
+ * Seis perguntas, na ordem em que a diretoria pensa: QUANDO (escolhe o
+ * primeiro check-in e os lotes da anterior andam juntos — ver
+ * `quando-temporada.tsx`), ONDE (lugar, foto, mapa), COMO SÃO AS ACOMODAÇÕES
+ * (quartos, apartamentos e chalés, o que cada um tem, de reserva ou de
+ * sorteio — ver `acomodacoes-temporada.tsx`), O QUE O FILIADO PREENCHE (o
+ * formulário da reserva — `formulario-temporada.tsx`), O QUE ELE PRECISA
+ * SABER (o "Bom saber antes de ir", que vai na página e no comprovante) e,
+ * por último, o NOME e o LINK, que se preenchem sozinhos a partir da data.
+ *
+ * Ao lado (ou por cima, no celular), a PRÉVIA AO VIVO: a página, o
+ * formulário e o comprovante como vão ficar — antes de salvar.
  *
  * O que já tem reserva chega TRAVADO (o servidor recusa de novo se alguém
  * tentar): dá para acrescentar período e acomodação, nunca mudar o que um
- * filiado já reservou. Quarto, Chalé e Apartamento são masculinos — os textos
- * usam "o"/"do" sem medo.
+ * filiado já reservou.
  */
 
 export interface EstadoInicial {
@@ -41,12 +55,25 @@ export interface EstadoInicial {
   localCidade: string;
   localDestaques: string;
   localMapaUrl: string;
+  /**
+   * Os campos de acomodação da TEMPORADA — de antes de 24/12/2026. A tela não
+   * os edita mais (cada acomodação diz o que é), mas eles seguem iguais no
+   * salvar: as acomodações de julho de 2026 leem o tipo e as camas deles.
+   */
   unidadeNome: string;
   estruturaUnidade: string;
   unidades: UnidadeConfig[];
+  /** Na criação: os lotes da temporada anterior, que andam para o dia escolhido. */
   periodos: PeriodoConfig[];
-  regra: RegraDePeriodos;
+  /** "Colônia de Julho 2026" quando os lotes vieram dela (só na criação). */
+  origemDosLotes?: string | null;
   fotoUrl: string | null;
+  /** "Bom saber antes de ir", um por linha ('' = nada). */
+  avisos: string;
+  /** O formulário da reserva (o padrão, se a temporada não mexeu). */
+  formulario: FormularioDaTemporada;
+  /** Para o aviso do sorteio da prévia. */
+  dataSorteio?: string | null;
 }
 
 export type AcaoDaFoto =
@@ -85,106 +112,69 @@ export function FormTemporada({
   const [localDestaques, setLocalDestaques] = useState(inicial.localDestaques);
   const [localMapaUrl, setLocalMapaUrl] = useState(inicial.localMapaUrl);
 
-  const [unidadeNome, setUnidadeNome] = useState(inicial.unidadeNome);
-  const [estrutura, setEstrutura] = useState(inicial.estruturaUnidade);
-  const [unidades, setUnidades] = useState<UnidadeConfig[]>(inicial.unidades);
+  // Em cartões: as iguais juntas (julho vira "com ar" e "com ventilador").
+  const [unidades, setUnidades] = useState<UnidadeConfig[]>(() => agruparEmCartoes(inicial.unidades));
 
   const [periodos, setPeriodos] = useState<PeriodoConfig[]>(inicial.periodos);
-  const [regra, setRegra] = useState<RegraDePeriodos>(inicial.regra);
-  // Na criação o gerador manda; na edição ele só aparece se pedirem.
-  const [mostrarGerador, setMostrarGerador] = useState(modo === 'nova');
-  // Ajustou um período à mão? Então mexer na regra não refaz a lista sozinho.
-  const [ajustados, setAjustados] = useState(false);
+  // Na criação, os lotes que vieram da anterior ainda estão nas datas DELA:
+  // nada aparece (nem vai para o servidor) antes de escolher o 1º check-in.
+  const [dataEscolhida, setDataEscolhida] = useState(modo === 'editar');
 
   const [foto, setFoto] = useState<AcaoDaFoto>({ tipo: 'manter' });
   const [fotoPrevia, setFotoPrevia] = useState<string | null>(inicial.fotoUrl);
   const inputFoto = useRef<HTMLInputElement>(null);
   const [tentouSalvar, setTentouSalvar] = useState(false);
 
+  const [avisos, setAvisos] = useState(inicial.avisos);
+  const [formulario, setFormulario] = useState<FormularioDaTemporada>(inicial.formulario);
+
+  // A prévia: a aba à mostra e, abaixo de 1280 px, se está aberta por cima.
+  const [abaDaPrevia, setAbaDaPrevia] = useState<AbaDaPrevia>('pagina');
+  const [previaAberta, setPreviaAberta] = useState(false);
+  const previaAoLado = usePreviaAoLado();
+  function verNaPrevia(aba: AbaDaPrevia) {
+    setAbaDaPrevia(aba);
+    if (!previaAoLado) setPreviaAberta(true);
+  }
+
   const algumPeriodoTravado = periodos.some((p) => p.travado);
-  const unidade = unidadeNome || 'Quarto';
-  const unidadeMin = unidade.toLowerCase();
+  // "chalé" quando todas são chalés; "acomodação" quando há tipos misturados.
+  const palavras = useMemo(() => palavrasDaTemporada(unidades.map((u) => u.tipo)), [unidades]);
   const problemas = useMemo(() => problemasDosPeriodos(periodos), [periodos]);
   const temFoto = !!fotoPrevia && foto.tipo !== 'remover';
+  const origem = useMemo(
+    () => (inicial.origemDosLotes ? { nome: inicial.origemDosLotes, frase: fraseDosLotes(padraoDosLotes(inicial.periodos)) } : null),
+    [inicial],
+  );
 
-  // QUANDO → a lista sai da regra enquanto ninguém ajustou à mão. Na edição de
-  // um rascunho, os períodos refeitos herdam os ids pela posição (o servidor
-  // atualiza em vez de apagar e criar de novo).
+  // O nome e o link seguem as datas enquanto ninguém os escreveu.
+  const nomeDasDatas = dataEscolhida ? nomeSugeridoDosLotes(periodos) : '';
   useEffect(() => {
-    if (!mostrarGerador || ajustados || algumPeriodoTravado) return;
-    setPeriodos((atual) => gerarPeriodos(regra).map((p, i) => (atual[i]?.id ? { ...p, id: atual[i].id } : p)));
-  }, [regra, mostrarGerador, ajustados, algumPeriodoTravado]);
-
-  // O nome e o link seguem a data enquanto ninguém os escreveu.
-  useEffect(() => {
-    if (nomeTocado || !regra.primeiroCheckin) return;
-    setNome(nomeSugerido(regra.primeiroCheckin));
-  }, [regra.primeiroCheckin, nomeTocado]);
+    if (nomeTocado || !nomeDasDatas) return;
+    setNome(nomeDasDatas);
+  }, [nomeDasDatas, nomeTocado]);
   useEffect(() => {
     if (slugTocado || slugTravado) return;
     setSlug(slugDoNome(nome));
   }, [nome, slugTocado, slugTravado]);
 
+  // O que a página pública receberia se salvasse agora — a prévia desenha isto.
+  const rascunho = useMemo(
+    () => rascunhoDaPrevia({
+      nome, slug, localNome, localCidade, localDestaques, localMapaUrl,
+      fotoUrl: temFoto ? fotoPrevia : null,
+      unidades, periodos, dataEscolhida, avisos, formulario,
+      dataSorteio: inicial.dataSorteio ?? null,
+      unidadeNome: inicial.unidadeNome,
+      estrutura: inicial.estruturaUnidade,
+      nomePadraoDoLugar: `Colônia de Férias do ${tenant.sigla}`,
+    }),
+    [nome, slug, localNome, localCidade, localDestaques, localMapaUrl, temFoto, fotoPrevia, unidades, periodos,
+      dataEscolhida, avisos, formulario, inicial.dataSorteio, inicial.unidadeNome, inicial.estruturaUnidade],
+  );
+
   // A URL temporária da foto escolhida não pode vazar memória.
   useEffect(() => () => { if (fotoPrevia?.startsWith('blob:')) URL.revokeObjectURL(fotoPrevia); }, [fotoPrevia]);
-
-  function mudarRegra(parcial: Partial<RegraDePeriodos>) {
-    setRegra((r) => ({ ...r, ...parcial }));
-  }
-
-  function refazerPeriodos() {
-    setMostrarGerador(true);
-    setAjustados(false);
-  }
-
-  function mudarPeriodo(i: number, campo: 'inicio' | 'fim', parte: 'data' | 'hora', valor: string) {
-    setAjustados(true);
-    setPeriodos((lista) => lista.map((p, k) => {
-      if (k !== i) return p;
-      const iso = campo === 'inicio' ? p.dataInicio : p.dataFim;
-      const atual = iso ? partesTeresina(iso) : { data: '', hora: campo === 'inicio' ? regra.horaCheckin : regra.horaCheckout };
-      const novo = { ...atual, [parte]: valor };
-      if (!novo.data || !novo.hora) return p;
-      const isoNovo = isoTeresina(novo.data, novo.hora);
-      return campo === 'inicio' ? { ...p, dataInicio: isoNovo } : { ...p, dataFim: isoNovo };
-    }));
-  }
-
-  function adicionarPeriodo() {
-    setAjustados(true);
-    setPeriodos((lista) => {
-      // O novo entra no dia em que o último sai, com a mesma duração da regra.
-      const ultimo = lista
-        .filter((p) => !Number.isNaN(Date.parse(p.dataFim)))
-        .sort((a, b) => Date.parse(a.dataFim) - Date.parse(b.dataFim))
-        .at(-1);
-      const entra = ultimo ? partesTeresina(ultimo.dataFim).data : regra.primeiroCheckin;
-      if (!entra) return [...lista, { dataInicio: '', dataFim: '' }];
-      const sai = somarDias(entra, regra.noites);
-      return [...lista, { dataInicio: isoTeresina(entra, regra.horaCheckin), dataFim: isoTeresina(sai, regra.horaCheckout) }];
-    });
-  }
-
-  function removerPeriodo(i: number) {
-    setAjustados(true);
-    setPeriodos((lista) => lista.filter((_, k) => k !== i));
-  }
-
-  function mudarUnidade(i: number, parcial: Partial<UnidadeConfig>) {
-    setUnidades((lista) => lista.map((u, k) => (k === i ? { ...u, ...parcial } : u)));
-  }
-
-  function adicionarUnidade() {
-    setUnidades((lista) => {
-      // A nova repete a climatização da última — quem acrescenta chalé costuma acrescentar igual.
-      const clima = lista.at(-1)?.climatizacao ?? 'AR_CONDICIONADO';
-      return renumerar([...lista, { numero: 0, climatizacao: clima, modoReserva: 'RESERVA_DIRETA', travada: false }]);
-    });
-  }
-
-  function removerUnidade(i: number) {
-    setUnidades((lista) => renumerar(lista.filter((_, k) => k !== i)));
-  }
 
   async function escolherFoto(arquivo: File | undefined) {
     if (!arquivo) return;
@@ -216,17 +206,20 @@ export function FormTemporada({
 
   function errosDoFormulario(): string[] {
     const erros: string[] = [];
-    if (periodos.length === 0)
-      erros.push(regra.primeiroCheckin ? 'Informe ao menos um lote.' : 'Escolha a data do primeiro check-in.');
+    if (!dataEscolhida) erros.push('Escolha o dia do primeiro check-in.');
+    else if (periodos.length === 0) erros.push('Informe ao menos um lote.');
     if (problemas.size) {
       const [i, frase] = [...problemas.entries()][0];
       erros.push(`Confira o ${rotuloDoPeriodo(periodos[i], i, algumPeriodoTravado).toLowerCase()}: ${frase}`);
     }
-    if (unidades.length === 0) erros.push(`Informe ao menos um ${unidadeMin}.`);
+    if (unidades.length === 0) erros.push('Informe ao menos uma acomodação.');
+    const repetido = nomeRepetido(unidades);
+    if (repetido) erros.push(`Duas acomodações se chamam ${repetido}: cada uma precisa de um nome só dela.`);
     if (nome.trim().length < 3) erros.push('Dê um nome à temporada.');
     if (!slugValido(slug)) erros.push('O link público usa letras minúsculas sem acento, números e hífen (ex.: janeiro-2027).');
     if (localMapaUrl.trim() && !/^https?:\/\//i.test(localMapaUrl.trim()))
       erros.push('O link do mapa precisa começar com https:// (copie do Google Maps).');
+    erros.push(...problemasDoFormulario(formulario));
     return erros;
   }
 
@@ -238,6 +231,13 @@ export function FormTemporada({
       return;
     }
     const texto = (v: string) => v.trim() || null;
+    // Os campos de 24/12/2026 só vão quando há o que dizer — ou o que apagar.
+    // Ausente = "fica como está", e a API anterior (na janela de troca do
+    // deploy) recusa campo que não conhece.
+    const avisosNovos = texto(avisos);
+    const formularioNovo = formularioParaSalvar(formulario);
+    const mandarAvisos = avisosNovos !== null || !!inicial.avisos.trim();
+    const mandarFormulario = formularioNovo !== null || !ehFormularioPadrao(inicial.formulario);
     onSalvar(
       {
         nome: nome.trim(),
@@ -246,21 +246,45 @@ export function FormTemporada({
         localCidade: texto(localCidade),
         localDestaques: texto(localDestaques),
         localMapaUrl: texto(localMapaUrl),
-        unidadeNome,
-        estruturaUnidade: texto(estrutura),
+        // Iguais ao que veio: julho de 2026 lê o tipo e as camas daqui.
+        unidadeNome: inicial.unidadeNome || 'Quarto',
+        estruturaUnidade: texto(inicial.estruturaUnidade),
+        ...(mandarAvisos ? { avisos: avisosNovos } : {}),
+        ...(mandarFormulario ? { formulario: formularioNovo } : {}),
         periodos: periodos.map((p) => ({ ...(p.id ? { id: p.id } : {}), dataInicio: p.dataInicio, dataFim: p.dataFim })),
-        unidades: unidades.map((u) => ({ numero: u.numero, climatizacao: u.climatizacao, modoReserva: u.modoReserva })),
+        unidades: unidadesParaSalvar(unidades).map((u) => {
+          const detalhe = (u.detalhe ?? '').replace(/\s+/g, ' ').trim();
+          return {
+            numero: u.numero,
+            nome: u.nome,
+            tipo: u.tipo,
+            comodidades: u.comodidades,
+            capacidade: u.capacidade,
+            camas: texto(u.camas),
+            // Ausente = sem detalhe (o servidor grava nulo).
+            ...(detalhe ? { detalhe } : {}),
+            modoReserva: u.modoReserva,
+          };
+        }),
       },
       foto,
     );
   }
 
   const erroVisivel = tentouSalvar ? errosDoFormulario()[0] : null;
-  const temSorteio = unidades.some((u) => u.modoReserva === 'SORTEIO_OU_MANUAL');
   const localPreenchido = !!(localNome || localCidade || localDestaques || localMapaUrl || temFoto);
+  const temRespostas = !!uso && uso.reservas + uso.inscricoes > 0;
+  const nAvisos = linhasDoTexto(avisos).length;
+  const verComoFica = (aba: AbaDaPrevia) => (
+    <button type="button" onClick={() => verNaPrevia(aba)}
+      className="inline-flex shrink-0 items-center gap-1 py-1 text-xs font-semibold text-brand-800 hover:underline dark:text-brand-400">
+      <Eye className="h-3.5 w-3.5" /> Ver como fica
+    </button>
+  );
 
   return (
-    <div className="space-y-5 pb-32 md:pb-0">
+    <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_400px] xl:items-start xl:gap-6">
+    <div className="min-w-0 space-y-5 pb-32 md:pb-0">
       {modo === 'editar' && uso && uso.reservas + uso.inscricoes > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-sm text-muted-foreground">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" />
@@ -271,69 +295,28 @@ export function FormTemporada({
                 ? `${uso.reservas} ${uso.reservas === 1 ? 'reserva' : 'reservas'}`
                 : `${uso.inscricoes} ${uso.inscricoes === 1 ? 'inscrição' : 'inscrições'} no sorteio`}
             </strong>.
-            O que tem reserva fica travado: dá para <strong className="text-foreground">acrescentar</strong> lotes e {plural(unidade, 2)},
+            O que tem reserva fica travado: dá para <strong className="text-foreground">acrescentar</strong> lotes e {palavras.plural},
             não para mudar o que já foi reservado. Lugar, foto e textos mudam à vontade.
           </span>
         </div>
       )}
 
       {/* ---------------- 1. QUANDO ---------------- */}
-      <Secao numero={1} Icon={CalendarRange} titulo="Quando" subtitulo="Cada lote é um período de hospedagem, do check-in ao check-out, no horário de Teresina.">
-        {mostrarGerador && !algumPeriodoTravado && (
-          <div className="grid grid-cols-2 gap-3 rounded-xl bg-muted/50 p-3 lg:grid-cols-5">
-            <Campo rotulo="Primeiro check-in" className="col-span-2 lg:col-span-1">
-              <Input type="date" value={regra.primeiroCheckin} onChange={(e) => mudarRegra({ primeiroCheckin: e.target.value })} />
-            </Campo>
-            <Campo rotulo="Lotes" grupo>
-              <Contador rotulo="lotes" valor={regra.quantidade} min={1} max={30} onChange={(v) => mudarRegra({ quantidade: v })} />
-            </Campo>
-            <Campo rotulo="Noites em cada" grupo>
-              <Contador rotulo="noites" valor={regra.noites} min={1} max={14} onChange={(v) => mudarRegra({ noites: v })} />
-            </Campo>
-            <Campo rotulo="Entrada">
-              <Input type="time" value={regra.horaCheckin} onChange={(e) => e.target.value && mudarRegra({ horaCheckin: e.target.value })} />
-            </Campo>
-            <Campo rotulo="Saída">
-              <Input type="time" value={regra.horaCheckout} onChange={(e) => e.target.value && mudarRegra({ horaCheckout: e.target.value })} />
-            </Campo>
-            {ajustados && regra.primeiroCheckin && (
-              <div className="col-span-2 lg:col-span-5">
-                <button type="button" onClick={refazerPeriodos} className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-800 hover:underline dark:text-brand-400">
-                  <RotateCcw className="h-3.5 w-3.5" /> Refazer a lista com estas regras (desfaz os ajustes à mão)
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {periodos.length === 0 ? (
-          <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-            {regra.primeiroCheckin ? 'Nenhum lote.' : 'Escolha a data do primeiro check-in: os lotes aparecem aqui, um atrás do outro.'}
-          </p>
-        ) : (
-          <ol className="space-y-2">
-            {periodos.map((p, i) => (
-              <LinhaPeriodo
-                key={p.id ?? `novo-${i}`}
-                rotulo={rotuloDoPeriodo(p, i, algumPeriodoTravado)}
-                periodo={p}
-                problema={problemas.get(i)}
-                onMudar={(campo, parte, valor) => mudarPeriodo(i, campo, parte, valor)}
-                onRemover={periodos.length > 1 ? () => removerPeriodo(i) : undefined}
-              />
-            ))}
-          </ol>
-        )}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Button type="button" variant="outline" size="sm" onClick={adicionarPeriodo} disabled={!regra.primeiroCheckin && periodos.length === 0}>
-            <Plus className="h-4 w-4" /> Adicionar lote
-          </Button>
-          {!mostrarGerador && !algumPeriodoTravado && (
-            <button type="button" onClick={refazerPeriodos} className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-800 hover:underline dark:text-brand-400">
-              <RotateCcw className="h-3.5 w-3.5" /> Refazer todos a partir de uma data
-            </button>
-          )}
-        </div>
+      <Secao
+        numero={1}
+        Icon={CalendarRange}
+        titulo="Quando"
+        subtitulo={`Cada lote é uma turma: entra e sai junto. Em cada lote, cada ${palavras.singular} é uma reserva separada, de um filiado. Horário de Teresina.`}
+      >
+        <QuandoDaTemporada
+          periodos={periodos}
+          setPeriodos={setPeriodos}
+          dataEscolhida={dataEscolhida}
+          setDataEscolhida={setDataEscolhida}
+          origem={origem}
+          unidades={unidades}
+          palavras={palavras}
+        />
       </Secao>
 
       {/* ---------------- 2. ONDE ---------------- */}
@@ -423,95 +406,60 @@ export function FormTemporada({
       </Secao>
 
       {/* ---------------- 3. ACOMODAÇÕES ---------------- */}
-      <Secao numero={3} Icon={BedDouble} titulo="Acomodações" subtitulo="As mesmas em todos os lotes.">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-[auto_minmax(0,1fr)] md:items-end">
-          <Campo rotulo="Tipo de acomodação" grupo>
-            <div className="inline-flex rounded-lg border border-input bg-card p-1">
-              {NOMES_DE_UNIDADE.map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  aria-pressed={unidadeNome === n}
-                  onClick={() => setUnidadeNome(n)}
-                  className={cn(
-                    'rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
-                    unidadeNome === n ? 'bg-brand-800 text-white shadow-sm' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                  )}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-          </Campo>
-          <Campo rotulo={`O que tem em cada ${unidadeMin}`}>
-            <Input value={estrutura} maxLength={300} placeholder="2 camas de casal, 1 de solteiro e suporte para redes" onChange={(e) => setEstrutura(e.target.value)} />
-          </Campo>
-        </div>
-
-        <ul className="space-y-2">
-          {unidades.map((u, i) => {
-            const acao = u.travada ? (
-              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" title="Tem reserva: não muda nem sai">
-                <Lock className="h-3.5 w-3.5" /> tem reserva
-              </span>
-            ) : (
-              <Button type="button" variant="ghost" size="icon" className="h-9 w-9 md:h-9 md:w-9" aria-label={`Tirar o ${unidadeMin} ${u.numero}`}
-                title={`Tirar o ${unidadeMin} ${u.numero}`} disabled={unidades.length === 1} onClick={() => removerUnidade(i)}>
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            );
-            return (
-              <li key={`${u.numero}-${i}`} className={cn('rounded-xl border p-3 sm:flex sm:items-center sm:gap-3 sm:py-2', u.travada && 'bg-muted/40')}>
-                <div className="flex items-center justify-between gap-2 sm:w-28 sm:shrink-0">
-                  <span className="font-semibold">{unidade} {u.numero}</span>
-                  <span className="sm:hidden">{acao}</span>
-                </div>
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:mt-0 sm:flex-1 sm:grid-cols-2">
-                  <Alternador
-                    rotulo={`Climatização do ${unidadeMin} ${u.numero}`}
-                    desabilitado={u.travada}
-                    valor={u.climatizacao}
-                    opcoes={[
-                      { valor: 'AR_CONDICIONADO', rotulo: 'Ar-condicionado', Icon: Snowflake },
-                      { valor: 'VENTILADOR', rotulo: 'Ventilador', Icon: Fan },
-                    ]}
-                    onChange={(v) => mudarUnidade(i, { climatizacao: v as UnidadeConfig['climatizacao'] })}
-                  />
-                  <Alternador
-                    rotulo={`Como se reserva o ${unidadeMin} ${u.numero}`}
-                    desabilitado={u.travada}
-                    valor={u.modoReserva}
-                    opcoes={[
-                      { valor: 'RESERVA_DIRETA', rotulo: 'Reserva direta', Icon: BedDouble },
-                      { valor: 'SORTEIO_OU_MANUAL', rotulo: 'Sorteio', Icon: Ticket },
-                    ]}
-                    onChange={(v) => mudarUnidade(i, { modoReserva: v as UnidadeConfig['modoReserva'] })}
-                  />
-                </div>
-                <span className="hidden sm:block">{acao}</span>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Button type="button" variant="outline" size="sm" onClick={adicionarUnidade} disabled={unidades.length >= 60}>
-            <Plus className="h-4 w-4" /> Adicionar {unidadeMin}
-          </Button>
-          <p className="text-sm text-muted-foreground">{resumoDasUnidades(unidades, unidade)}</p>
-        </div>
-        {temSorteio && (
-          <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-            <Ticket className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              Os de <strong>sorteio</strong> funcionam como em julho: a fila do sorteio de um lote só abre quando
-              os de reserva direta dele acabam, e a diretoria também pode alocar alguém direto.
-            </span>
-          </p>
-        )}
+      <Secao
+        numero={3}
+        Icon={BedDouble}
+        titulo="Acomodações"
+        subtitulo="Quartos, apartamentos e chalés — juntos, se for o caso. As mesmas em todos os lotes; em cada lote, cada uma é reservada por um filiado."
+        acao={verComoFica('pagina')}
+      >
+        <AcomodacoesDaTemporada unidades={unidades} setUnidades={setUnidades} />
       </Secao>
 
-      {/* ---------------- 4. NOME E LINK ---------------- */}
-      <Secao numero={4} Icon={Link2} titulo="Nome e link" subtitulo="Saem da data. Mude se quiser.">
+      {/* ---------------- 4. FORMULÁRIO DA RESERVA ---------------- */}
+      <Secao
+        numero={4}
+        Icon={ClipboardList}
+        titulo="Formulário da reserva"
+        subtitulo="O que o filiado preenche para reservar. Já vem o de sempre; mude o que quiser."
+        acao={verComoFica('formulario')}
+      >
+        <FormularioDaReserva formulario={formulario} setFormulario={setFormulario} temRespostas={temRespostas} />
+      </Secao>
+
+      {/* ---------------- 5. AVISOS E COMPROVANTE ---------------- */}
+      <Secao
+        numero={5}
+        Icon={FileText}
+        titulo="Avisos e comprovante"
+        subtitulo="O que o filiado precisa saber antes de ir — na página e no comprovante."
+        acao={verComoFica('comprovante')}
+      >
+        <Campo
+          rotulo="Bom saber antes de ir"
+          dica={nAvisos > 0
+            ? `${nAvisos === 1 ? '1 aviso' : `${nAvisos} avisos`}. Uma coisa por linha: cada linha vira um item com ✓.`
+            : 'Uma coisa por linha: cada linha vira um item com ✓. Em branco, a página e o comprovante não mostram esta parte.'}
+        >
+          <textarea
+            value={avisos}
+            maxLength={1500}
+            rows={4}
+            placeholder={'Leve roupa de cama e toalha\nNão é permitido som alto depois das 22h\nAnimais de estimação não são permitidos'}
+            onChange={(e) => setAvisos(e.target.value)}
+            className="w-full rounded-md border border-input bg-background px-3 py-2 text-base shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+          />
+        </Campo>
+        <div className="rounded-lg border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
+          <p className="mb-1 font-semibold text-foreground">O comprovante leva</p>
+          A logo do {tenant.sigla} · um protocolo curto, fácil de ditar · o lote, o check-in e o check-out com dia e hora ·
+          a acomodação, o que ela tem e as camas · nome e CPF de quem reservou · onde fica, com o mapa · as respostas
+          às perguntas da temporada · estes avisos · até quando dá para cancelar sem penalidade · os contatos da secretaria.
+        </div>
+      </Secao>
+
+      {/* ---------------- 6. NOME E LINK ---------------- */}
+      <Secao numero={6} Icon={Link2} titulo="Nome e link" subtitulo="Saem da data. Mude se quiser.">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Campo rotulo="Nome da temporada">
             <Input value={nome} maxLength={80} placeholder="Colônia de Janeiro 2027"
@@ -536,6 +484,11 @@ export function FormTemporada({
               : 'O que mudar aparece na página da colônia assim que salvar.')}
           </p>
           <div className="flex shrink-0 gap-2">
+            {!previaAoLado && (
+              <Button type="button" variant="outline" className="flex-1 md:flex-none" onClick={() => verNaPrevia(abaDaPrevia)}>
+                <Eye className="h-4 w-4" /> Prévia
+              </Button>
+            )}
             <Link href={cancelarHref} className="flex-1 md:flex-none">
               <Button type="button" variant="outline" className="w-full">Cancelar</Button>
             </Link>
@@ -546,6 +499,15 @@ export function FormTemporada({
           </div>
         </div>
       </div>
+    </div>
+
+    <PreviaDaTemporada
+      rascunho={rascunho}
+      aba={abaDaPrevia}
+      setAba={setAbaDaPrevia}
+      aberta={previaAberta}
+      setAberta={setPreviaAberta}
+    />
     </div>
   );
 }
@@ -612,158 +574,6 @@ function Secao({ numero, Icon, titulo, subtitulo, acao, children }: {
         {children}
       </CardContent>
     </Card>
-  );
-}
-
-/**
- * Rótulo + campo. `grupo` para controles feitos de BOTÕES (contador, abas):
- * dentro de um <label>, um clique no texto aciona o primeiro botão — e o
- * "Períodos" diminuiria sozinho.
- */
-function Campo({ rotulo, dica, className, grupo = false, children }: {
-  rotulo: string; dica?: string; className?: string; grupo?: boolean; children: React.ReactNode;
-}) {
-  const conteudo = (
-    <>
-      <span className="block text-xs font-medium text-muted-foreground">{rotulo}</span>
-      {children}
-      {dica && <span className="block text-[11px] leading-snug text-muted-foreground">{dica}</span>}
-    </>
-  );
-  return grupo ? (
-    <div role="group" aria-label={rotulo} className={cn('block min-w-0 space-y-1', className)}>
-      {conteudo}
-    </div>
-  ) : (
-    <label className={cn('block min-w-0 space-y-1', className)}>{conteudo}</label>
-  );
-}
-
-function Contador({ rotulo, valor, min, max, onChange }: {
-  rotulo: string; valor: number; min: number; max: number; onChange: (v: number) => void;
-}) {
-  return (
-    <div className="flex h-12 items-center rounded-md border border-input bg-background md:h-10">
-      <button type="button" aria-label={`Menos ${rotulo}`} disabled={valor <= min} onClick={() => onChange(Math.max(min, valor - 1))}
-        className="flex h-full w-11 items-center justify-center rounded-l-md text-muted-foreground hover:bg-muted disabled:opacity-30">
-        <Minus className="h-4 w-4" />
-      </button>
-      <span className="flex-1 text-center font-semibold tabular-nums" aria-live="polite">{valor}</span>
-      <button type="button" aria-label={`Mais ${rotulo}`} disabled={valor >= max} onClick={() => onChange(Math.min(max, valor + 1))}
-        className="flex h-full w-11 items-center justify-center rounded-r-md text-muted-foreground hover:bg-muted disabled:opacity-30">
-        <Plus className="h-4 w-4" />
-      </button>
-    </div>
-  );
-}
-
-function Alternador({ rotulo, valor, opcoes, desabilitado, onChange }: {
-  rotulo: string;
-  valor: string;
-  opcoes: { valor: string; rotulo: string; Icon: LucideIcon }[];
-  desabilitado?: boolean;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div role="group" aria-label={rotulo} className={cn('grid grid-cols-2 rounded-lg border border-input p-0.5', desabilitado && 'opacity-60')}>
-      {opcoes.map((o) => (
-        <button
-          key={o.valor}
-          type="button"
-          aria-pressed={valor === o.valor}
-          disabled={desabilitado}
-          onClick={() => onChange(o.valor)}
-          className={cn(
-            'flex min-w-0 items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors md:py-1.5',
-            valor === o.valor ? 'bg-brand-800 text-white' : 'text-muted-foreground hover:bg-muted',
-            desabilitado && 'cursor-not-allowed',
-          )}
-        >
-          <o.Icon className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{o.rotulo}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Um lote da lista. Na maioria das vezes ninguém mexe lote a lote (o gerador
- * acerta), então ele aparece como UMA linha de resumo; "Ajustar" abre os
- * campos. Lote com problema ou incompleto já vem aberto.
- */
-function LinhaPeriodo({ rotulo, periodo, problema, onMudar, onRemover }: {
-  rotulo: string;
-  periodo: PeriodoConfig;
-  problema?: string;
-  onMudar: (campo: 'inicio' | 'fim', parte: 'data' | 'hora', valor: string) => void;
-  onRemover?: () => void;
-}) {
-  const [ajustando, setAjustando] = useState(false);
-  const ini = periodo.dataInicio ? partesTeresina(periodo.dataInicio) : { data: '', hora: '' };
-  const fim = periodo.dataFim ? partesTeresina(periodo.dataFim) : { data: '', hora: '' };
-  const incompleto = !periodo.dataInicio || !periodo.dataFim;
-  const noites = incompleto ? 0 : noitesEntre(periodo.dataInicio, periodo.dataFim);
-  const abertos = !periodo.travado && (ajustando || !!problema || incompleto);
-  const daqui = rotulo.toLowerCase();
-
-  return (
-    <li className={cn('relative rounded-xl border px-3 py-2.5', periodo.travado && 'bg-muted/40', problema && 'border-red-300 dark:border-red-900/60')}>
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold">
-            {rotulo}
-            {noites > 0 && <span className="ml-1.5 font-normal text-muted-foreground">· {rotuloNoites(noites)}</span>}
-          </p>
-          {!abertos && !incompleto && (
-            <p className="text-[13px] text-muted-foreground sm:text-sm">
-              <span className="whitespace-nowrap">{momentoCurto(periodo.dataInicio)}</span>{' '}
-              <span aria-hidden>→</span><span className="sr-only">até</span>{' '}
-              <span className="whitespace-nowrap">{momentoCurto(periodo.dataFim)}</span>
-            </p>
-          )}
-        </div>
-        {periodo.travado ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title="Tem reserva: não muda nem sai">
-            <Lock className="h-3.5 w-3.5" /> tem reserva
-          </span>
-        ) : (
-          <div className="flex shrink-0 items-center">
-            {!abertos && (
-              <Button type="button" variant="ghost" size="sm" aria-label={`Ajustar o ${daqui}`} onClick={() => setAjustando(true)}>
-                <PencilLine className="h-4 w-4" /> <span className="hidden sm:inline">Ajustar</span>
-              </Button>
-            )}
-            {abertos && ajustando && !problema && !incompleto && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => setAjustando(false)}>Pronto</Button>
-            )}
-            {onRemover && (
-              <Button type="button" variant="ghost" size="icon" className="h-9 w-9 md:h-9 md:w-9" aria-label={`Tirar o ${daqui}`} title="Tirar este lote" onClick={onRemover}>
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-      {abertos && (
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-4">
-          <div className="space-y-1">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Entra</span>
-            <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-2">
-              <Input type="date" aria-label={`Dia do check-in do ${daqui}`} value={ini.data} onChange={(e) => onMudar('inicio', 'data', e.target.value)} />
-              <Input type="time" aria-label={`Hora do check-in do ${daqui}`} value={ini.hora} onChange={(e) => onMudar('inicio', 'hora', e.target.value)} />
-            </div>
-          </div>
-          <div className="space-y-1">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Sai</span>
-            <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-2">
-              <Input type="date" aria-label={`Dia do check-out do ${daqui}`} value={fim.data} onChange={(e) => onMudar('fim', 'data', e.target.value)} />
-              <Input type="time" aria-label={`Hora do check-out do ${daqui}`} value={fim.hora} onChange={(e) => onMudar('fim', 'hora', e.target.value)} />
-            </div>
-          </div>
-        </div>
-      )}
-      {problema && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{problema}</p>}
-    </li>
   );
 }
 

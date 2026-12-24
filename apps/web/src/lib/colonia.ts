@@ -1,13 +1,19 @@
 import { api } from './api';
 import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
-import { FUSO_COLONIA, type PeriodoConfig, type UnidadeConfig } from './colonia-temporada';
+import { FUSO_COLONIA, acomodacaoDe, type DescricaoDaUnidade, type PeriodoConfig, type UnidadeConfig } from './colonia-temporada';
+import type { FormularioDaTemporada, RespostaGravada } from './colonia-formulario';
 
 export type Climatizacao = 'AR_CONDICIONADO' | 'VENTILADOR';
 export type ModoReserva = 'RESERVA_DIRETA' | 'SORTEIO_OU_MANUAL';
 export type FormacaoColonia = 'ENFERMEIRO' | 'TECNICO' | 'AUXILIAR';
 
-export interface QuartoDisp {
+/**
+ * Uma acomodação de um lote. Desde 24/12/2026 a API manda também o que ela é
+ * (tipo, nome, o que tem, lotação, camas) — opcional porque a API anterior não
+ * manda, e a tela resolve com `acomodacaoDe`.
+ */
+export interface QuartoDisp extends Partial<DescricaoDaUnidade> {
   id: string;
   numero: number;
   climatizacao: Climatizacao;
@@ -54,6 +60,10 @@ export interface ApresentacaoTemporada {
   /** O que tem em cada acomodação. */
   estrutura?: string | null;
   local?: LocalTemporada;
+  /** "Bom saber antes de ir", um por item (desde 24/12/2026; ausente na API anterior). */
+  avisos?: string[];
+  /** O formulário da reserva da temporada (ausente na API anterior = o padrão). */
+  formulario?: FormularioDaTemporada;
 }
 
 export interface Disponibilidade {
@@ -61,21 +71,28 @@ export interface Disponibilidade {
   lotes: LoteDisp[];
 }
 
+/**
+ * O que a reserva manda. Desde 24/12/2026 a temporada decide o que pedir: o
+ * que ela não pergunta não vai (a API anterior exigia tudo — mas só a nova
+ * deixa a diretoria esconder um campo, então as duas nunca se encontram).
+ */
 export interface CheckoutPayload {
   nomeCompleto: string;
   cpf: string;
-  /** Data de nascimento (ISO AAAA-MM-DD). Obrigatória no checkout público; opcional na alocação manual. */
+  /** Data de nascimento (ISO AAAA-MM-DD). */
   dataNascimento?: string;
   telefone: string;
-  coren: string; // formato <número>-<ENF|TE|AE>, conforme a formação
+  coren?: string; // formato <número>-<ENF|TE|AE>, conforme a formação
   email?: string;
   formacao: FormacaoColonia;
-  localTrabalho1: string;
+  localTrabalho1?: string;
   localTrabalho2?: string;
-  cidade: string;
-  estado: string;
+  cidade?: string;
+  estado?: string;
   aceiteTermoNoShow: boolean;
   consentimentoLgpd: boolean;
+  /** Respostas às perguntas da temporada — só vai quando há pergunta (a API anterior recusaria o campo). */
+  respostas?: Record<string, string | number | boolean>;
 }
 
 export const FORMACAO_OPCOES: { value: FormacaoColonia; label: string }[] = [
@@ -83,18 +100,6 @@ export const FORMACAO_OPCOES: { value: FormacaoColonia; label: string }[] = [
   { value: 'TECNICO', label: 'Técnico(a) de Enfermagem' },
   { value: 'AUXILIAR', label: 'Auxiliar de Enfermagem' },
 ];
-
-/**
- * "Estrutura do Chalé: 2 camas de casal…" — da TEMPORADA desde 23/12/2026.
- * A frase de julho de 2026 ficou como reserva para a API anterior, que ainda
- * não manda a estrutura (janela de troca do deploy).
- */
-const ESTRUTURA_DE_JULHO = '2 camas de casal, 1 cama de solteiro e suportes para redes';
-export function fraseDaEstrutura(t: Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null | undefined): string | null {
-  const unidade = t?.unidadeNome || 'Quarto';
-  const estrutura = t ? (t.estrutura === undefined ? ESTRUTURA_DE_JULHO : t.estrutura) : ESTRUTURA_DE_JULHO;
-  return estrutura ? `Estrutura do ${unidade}: ${estrutura}` : null;
-}
 
 // Aviso do prazo de cancelamento (Termo de No-Show) — exibido em TODAS as reservas.
 export const AVISO_NOSHOW_24H =
@@ -129,11 +134,6 @@ export const SECRETARIA = {
   endereco: 'R. Lucídio Freitas, 1070 - Centro (Norte), Teresina - PI, 64000-440',
   horario: 'Horário de atendimento: 7:30h às 13:30h',
 };
-
-/** "Chalé com Ar-condicionado" — o nome da acomodação é da temporada. */
-export function rotuloCategoria(c: Climatizacao, unidade?: string | null): string {
-  return `${unidade || 'Quarto'} com ${c === 'AR_CONDICIONADO' ? 'Ar-condicionado' : 'Ventilador'}`;
-}
 
 // COREN: o sufixo é definido pela formação selecionada (espelha o back-end).
 export const SUFIXO_COREN: Record<FormacaoColonia, 'ENF' | 'TE' | 'AE'> = {
@@ -239,9 +239,13 @@ export interface ConfiguracaoTemporada {
     fotoUrl: string | null;
     unidadeNome: string;
     estruturaUnidade: string | null;
+    /** Desde 24/12/2026 (ausentes na API anterior). */
+    avisos?: string | null;
+    formulario?: FormularioDaTemporada;
   };
   periodos: (Required<Pick<PeriodoConfig, 'id' | 'dataInicio' | 'dataFim'>> & { numero: number; travado: boolean })[];
-  unidades: (UnidadeConfig & { travada: boolean })[];
+  /** Desde 24/12/2026 com o que cada uma é; a API anterior manda só o ar/ventilador. */
+  unidades: ({ numero: number; climatizacao?: Climatizacao; modoReserva: ModoReserva; travada: boolean } & Partial<DescricaoDaUnidade>)[];
   totais: { reservas: number; inscricoes: number; filaDoSorteio: number };
   slugTravado: boolean;
 }
@@ -255,8 +259,20 @@ export interface TemporadaPayload {
   localMapaUrl: string | null;
   unidadeNome: string;
   estruturaUnidade: string | null;
+  /**
+   * "Bom saber antes de ir" (um por linha); null apaga. AUSENTE = fica como
+   * está — e é assim que vai quando não há o que dizer: a API anterior (na
+   * janela de troca do deploy) recusa campo que não conhece.
+   */
+  avisos?: string | null;
+  /** O formulário da reserva; null = volta ao padrão; ausente = fica como está (mesma razão). */
+  formulario?: FormularioDaTemporada | null;
   periodos: { id?: string; dataInicio: string; dataFim: string }[];
-  unidades: { numero: number; climatizacao: Climatizacao; modoReserva: ModoReserva }[];
+  unidades: (Pick<UnidadeConfig, 'numero' | 'nome' | 'tipo' | 'comodidades' | 'capacidade' | 'modoReserva'> & {
+    camas: string | null;
+    /** Só vai preenchido: ausente = sem detalhe (a API anterior não conhece o campo). */
+    detalhe?: string;
+  })[];
 }
 
 export async function getConfiguracao(id: string): Promise<ConfiguracaoTemporada> {
@@ -286,6 +302,8 @@ export interface Ocupante {
   reservaId: string;
   quartoNumero: number;
   climatizacao: Climatizacao;
+  /** O que a reserva ocupa ("Chalé 2 — Ar-condicionado, TV"), desde 24/12/2026. */
+  acomodacao?: DescricaoDaUnidade;
   origem: 'RESERVA_DIRETA' | 'SORTEIO' | 'ALOCACAO_MANUAL';
   alocacaoManual: boolean;
   nomeCompleto: string;
@@ -299,12 +317,26 @@ export interface Ocupante {
   cidade: string;
   estado: string;
   createdAt: string;
+  /** As respostas às perguntas da temporada (desde 24/12/2026). */
+  respostas?: RespostaGravada[];
   /** Cadastro de filiado correspondente (por CPF), se existir. */
   filiadoId: string | null;
   /** Quantos filiados têm exatamente este nome (usado quando não há match por CPF). */
   filiadoCandidatos: number;
   /** Quando este registro já foi sincronizado com o cadastro (trava re-atualização). */
   sincronizadoEm: string | null;
+}
+
+/**
+ * O que a reserva ocupa. A API de 24/12/2026 em diante manda resolvido; a
+ * anterior (janela de troca do deploy) só o número e o ar/ventilador — o resto
+ * sai da temporada, como em julho.
+ */
+export function acomodacaoDoOcupante(
+  o: Pick<Ocupante, 'quartoNumero' | 'climatizacao' | 'acomodacao'>,
+  t?: Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null,
+): DescricaoDaUnidade {
+  return o.acomodacao ?? acomodacaoDe({ numero: o.quartoNumero, climatizacao: o.climatizacao }, t);
 }
 
 export interface InscritoSorteio {
@@ -320,6 +352,7 @@ export interface InscritoSorteio {
   cidade: string;
   estado: string;
   createdAt: string;
+  respostas?: RespostaGravada[];
   filiadoId: string | null;
   filiadoCandidatos: number;
   sincronizadoEm: string | null;
@@ -340,6 +373,7 @@ export interface Suplente {
   cidade: string;
   estado: string;
   createdAt: string;
+  respostas?: RespostaGravada[];
   filiadoId: string | null;
   filiadoCandidatos: number;
   sincronizadoEm: string | null;
@@ -372,6 +406,8 @@ export interface Contemplado {
   reservaId: string;
   /** A acomodação que coube a ele (desde 23/12/2026). */
   quartoNumero?: number;
+  /** O nome dela ("Chalé 2"), desde 24/12/2026. */
+  quartoNome?: string;
 }
 
 export interface ResultadoSorteio {
