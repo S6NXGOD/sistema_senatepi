@@ -8,6 +8,7 @@ import {
   type EntradaDaPrevia,
 } from './colonia-previa';
 import { DESENHO_JULHO, agruparEmCartoes, isoTeresina, type UnidadeConfig } from './colonia-temporada';
+import { lotesComSorteio, lotesDaFilaNoErro, lotesPorExtenso, vagaDoSorteioDe } from './colonia';
 
 /**
  * A prévia ao vivo (24/12/2026): o formulário da temporada vira a MESMA
@@ -163,5 +164,61 @@ describe('o protocolo curto', () => {
   it('"a1b2c3d4-…" → "A1B2-C3D4"; o que não é id fica como está', () => {
     expect(protocoloCurto('a1b2c3d4-0000-4000-8000-000000000000')).toBe('A1B2-C3D4');
     expect(protocoloCurto('PRÉVIA')).toBe('PRÉVIA');
+  });
+});
+
+describe('lote só de sorteio — "no fim de semana a modalidade é sorteio" (24/12/2026)', () => {
+  // Janeiro de 2027 como a diretoria descreveu: o 1º lote entra na sexta e é
+  // sorteio; o seguinte é direto pelo formulário.
+  const periodos = [
+    { dataInicio: isoTeresina('2027-01-22', '14:00'), dataFim: isoTeresina('2027-01-24', '12:00'), sorteio: true },
+    { dataInicio: isoTeresina('2027-01-24', '14:00'), dataFim: isoTeresina('2027-01-26', '12:00') },
+  ];
+
+  it('no lote de sorteio toda acomodação é sorteada e a fila abre já; o outro lote fica como era', () => {
+    const [sexta, domingo] = rascunhoDaPrevia(entrada({ periodos }), AGORA).data.lotes;
+    expect(sexta.lote).toMatchObject({ numero: 1, sorteio: true });
+    expect(sexta.quartos.every((q) => q.modoReserva === 'SORTEIO_OU_MANUAL' && !q.disponivel)).toBe(true);
+    expect([sexta.sorteioHabilitado, sexta.esgotado, sexta.sorteioTotal, sexta.sorteioLivres]).toEqual([true, false, 6, 6]);
+    expect(domingo.lote).toMatchObject({ numero: 2, sorteio: false });
+    expect(domingo.quartos.filter((q) => q.disponivel)).toHaveLength(5);
+    expect([domingo.sorteioHabilitado, domingo.sorteioTotal]).toEqual([false, 1]);
+  });
+
+  it('o comprovante de exemplo da reserva sai do lote direto; o da inscrição, do lote de sorteio', () => {
+    const { data } = rascunhoDaPrevia(entrada({ periodos }), AGORA);
+    const reserva = comprovanteDeExemplo(data, 'RESERVA', null, AGORA);
+    expect([reserva.loteNumero, reserva.acomodacao?.nome]).toEqual([2, 'Quarto 1']);
+    const inscricao = comprovanteDeExemplo(data, 'SORTEIO', vagaDoSorteioDe(data, data.lotes[0].lote.id), AGORA);
+    expect(inscricao.loteNumero).toBe(1);
+    expect(inscricao.vagaDoSorteio).toBe('um dos 6 quartos do Lote 1');
+  });
+
+  it('a vaga do sorteio: no lote de sorteio, as dele; fora dele, só as de sorteio dos lotes de sempre', () => {
+    const { data } = rascunhoDaPrevia(entrada({ periodos }), AGORA);
+    expect(vagaDoSorteioDe(data, data.lotes[0].lote.id)).toBe('um dos 6 quartos do Lote 1');
+    // O lote direto continua com o quarto 6 de julho — não "um dos 6 quartos".
+    expect(vagaDoSorteioDe(data, data.lotes[1].lote.id)).toBe('Quarto 6 (Ventilador)');
+    expect(vagaDoSorteioDe(data)).toBe('Quarto 6 (Ventilador)');
+    expect(lotesComSorteio(data)).toBe(2);
+  });
+});
+
+describe('a reserva direta de quem espera um sorteio (24/12/2026)', () => {
+  const erro = (status: number, data: unknown) => ({ response: { status, data } });
+
+  it('o 409 EM_FILA_DE_SORTEIO devolve os lotes; qualquer outro erro, null', () => {
+    expect(lotesDaFilaNoErro(erro(409, { codigo: 'EM_FILA_DE_SORTEIO', lotes: [1, 5], message: '…' }))).toEqual([1, 5]);
+    expect(lotesDaFilaNoErro(erro(409, { message: 'Esta acomodação acabou de ser reservada' }))).toBeNull();
+    expect(lotesDaFilaNoErro(erro(400, { codigo: 'EM_FILA_DE_SORTEIO', lotes: [1] }))).toBeNull();
+    expect(lotesDaFilaNoErro(new Error('rede'))).toBeNull();
+    expect(lotesDaFilaNoErro(erro(409, { codigo: 'EM_FILA_DE_SORTEIO', lotes: ['1', 2] }))).toEqual([2]);
+  });
+
+  it('os lotes por extenso, como o servidor escreve', () => {
+    expect(lotesPorExtenso([1])).toBe('do Lote 1');
+    expect(lotesPorExtenso([1, 5])).toBe('dos Lotes 1 e 5');
+    expect(lotesPorExtenso([1, 2, 5])).toBe('dos Lotes 1, 2 e 5');
+    expect(lotesPorExtenso([])).toBe('');
   });
 });

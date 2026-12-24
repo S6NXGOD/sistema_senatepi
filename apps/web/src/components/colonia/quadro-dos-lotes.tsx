@@ -35,6 +35,10 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
   const linhas = unidades.slice(0, MAX_LINHAS);
   const resto = unidades.length - linhas.length;
   const total = periodos.length * unidades.length;
+  // Por sorteio: todas as do lote de sorteio + as de sorteio dos outros lotes.
+  const deSorteioNoLoteDireto = unidades.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
+  const porSorteio = periodos.reduce((n, p) => n + (p.sorteio ? unidades.length : deSorteioNoLoteDireto), 0);
+  const algumLoteDeSorteio = periodos.some((p) => p.sorteio);
   const larguraDa = (b: { inicio: number; fim: number }) => ({
     left: `${b.inicio * 100}%`,
     width: `calc(${(b.fim - b.inicio) * 100}% - 1px)`,
@@ -94,13 +98,14 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
                 return (
                   <div
                     key={b.indice}
-                    title={`${rotulo}: ${momentoCurto(p.dataInicio)} → ${momentoCurto(p.dataFim)}`}
+                    title={`${rotulo}${p.sorteio ? ' (sorteio)' : ''}: ${momentoCurto(p.dataInicio)} → ${momentoCurto(p.dataFim)}`}
                     className={cn(
-                      'absolute flex h-5 items-center overflow-hidden rounded-md px-1 text-[10px] font-semibold text-white sm:px-1.5 sm:text-[11px]',
-                      b.sobreposta ? 'bg-red-600' : k % 2 ? 'bg-brand-600' : 'bg-brand-800',
+                      'absolute flex h-5 items-center gap-0.5 overflow-hidden rounded-md px-1 text-[10px] font-semibold text-white sm:px-1.5 sm:text-[11px]',
+                      b.sobreposta ? 'bg-red-600' : p.sorteio ? (k % 2 ? 'bg-amber-500' : 'bg-amber-600') : k % 2 ? 'bg-brand-600' : 'bg-brand-800',
                     )}
                     style={{ ...larguraDa(b), top: b.faixa * ALTURA_DA_FAIXA + 4 }}
                   >
+                    {p.sorteio && b.noites >= 2 && <Ticket className="h-3 w-3 shrink-0" />}
                     {/* 1 noite é uma coluna: só o número cabe */}
                     <span className="truncate">{b.noites >= 2 ? rotulo : rotulo.replace(/^Lote /, '')}</span>
                   </div>
@@ -114,7 +119,11 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
                     key={b.indice}
                     className={cn(
                       'absolute top-1 h-2 rounded-full',
-                      b.sobreposta ? 'bg-red-300 dark:bg-red-800' : k % 2 ? 'bg-brand-300 dark:bg-brand-700' : 'bg-brand-500',
+                      b.sobreposta
+                        ? 'bg-red-300 dark:bg-red-800'
+                        : periodos[b.indice]?.sorteio
+                          ? k % 2 ? 'bg-amber-300 dark:bg-amber-700' : 'bg-amber-400'
+                          : k % 2 ? 'bg-brand-300 dark:bg-brand-700' : 'bg-brand-500',
                     )}
                     style={larguraDa(b)}
                   />
@@ -131,6 +140,12 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
           {total === 1 ? 'reserva' : 'reservas'}
         </strong>
         {resto > 0 ? ` (o quadro mostra ${MAX_LINHAS}; os outros ${resto} são iguais).` : '.'}
+        {porSorteio > 0 && (
+          <>
+            {' '}Dessas, <strong className="text-amber-700 dark:text-amber-400">{porSorteio} por sorteio</strong>
+            {algumLoteDeSorteio ? ' (em âmbar, os lotes de sorteio).' : '.'}
+          </>
+        )}
       </figcaption>
     </figure>
   );

@@ -110,7 +110,9 @@ function estadoDaTemporada(c: ConfiguracaoTemporada): EstadoInicial {
     unidadeNome: t.unidadeNome || 'Quarto',
     estruturaUnidade: t.estruturaUnidade ?? '',
     unidades: [...c.unidades].sort((a, b) => a.numero - b.numero).map((u) => unidadeDaConfiguracao(u, t)),
-    periodos: periodos.map((p) => ({ id: p.id, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim, travado: p.travado })),
+    periodos: periodos.map((p) => ({
+      id: p.id, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim, travado: p.travado, sorteio: p.sorteio === true,
+    })),
     fotoUrl: t.fotoUrl,
     avisos: t.avisos ?? '',
     formulario: formularioDaTemporada(t.formulario),

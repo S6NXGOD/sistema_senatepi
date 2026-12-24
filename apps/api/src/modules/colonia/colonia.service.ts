@@ -48,6 +48,23 @@ class VagaTomada extends ConflictException {
   }
 }
 
+/**
+ * A pessoa reserva direto mas está esperando um sorteio. Reservar a tira da
+ * fila — a tela mostra isto, pergunta, e reenvia com `sairDasFilas` se ela
+ * quiser. `codigo` e `lotes` são o que a tela lê; `message`, o texto de sempre.
+ */
+export class EmFilaDeSorteio extends ConflictException {
+  constructor(lotes: number[]) {
+    const quais = lotes.length === 1 ? `do Lote ${lotes[0]}` : `dos Lotes ${lotes.slice(0, -1).join(', ')} e ${lotes[lotes.length - 1]}`;
+    super({
+      statusCode: 409,
+      codigo: 'EM_FILA_DE_SORTEIO',
+      lotes,
+      message: `Você está na fila do sorteio ${quais}. Se reservar esta vaga, sai ${lotes.length === 1 ? 'dessa fila' : 'dessas filas'}.`,
+    });
+  }
+}
+
 /** Quantas vezes a reserva troca de acomodação (da mesma opção) antes de desistir. */
 const TROCAS_NA_DISPUTA = 6;
 
@@ -100,21 +117,67 @@ export class ColoniaService {
   }
 
   /**
-   * Trava de CPF: no máx. 1 reserva CONFIRMADA OU 1 inscrição INSCRITO por
-   * temporada. Verificado dentro da transação (os índices únicos parciais são
-   * o backstop final).
+   * Uma VAGA por pessoa na temporada: no máx. 1 reserva CONFIRMADA por CPF.
+   * Verificado dentro da transação (o índice único parcial das reservas é o
+   * backstop final).
+   *
+   * Até 24/12/2026 a mesma trava barrava também quem estava em QUALQUER fila
+   * de sorteio. Agora a pessoa concorre em vários sorteios (um por lote — o
+   * índice da fila é por lote) e, ao ganhar uma vaga, sai das outras filas
+   * (`sairDasFilas`).
    */
-  private async garantirCpfLivre(tx: Tx, temporadaId: string, cpf: string): Promise<void> {
+  private async garantirSemVaga(tx: Tx, temporadaId: string, cpf: string): Promise<void> {
     const reserva = await tx.coloniaReserva.findFirst({
       where: { temporadaId, cpf, status: StatusReserva.CONFIRMADA },
       select: { id: true },
     });
     if (reserva) throw new ConflictException('Este CPF já possui uma reserva ativa nesta temporada.');
-    const inscricao = await tx.coloniaSorteioInscricao.findFirst({
-      where: { temporadaId, cpf, status: StatusSorteioInscricao.INSCRITO },
-      select: { id: true },
+  }
+
+  /**
+   * Serializa tudo o que dá ou tira vaga/fila de UMA pessoa na temporada —
+   * sem ela, entrar no sorteio do lote 5 no mesmo instante em que o lote 1
+   * a sorteia deixaria a inscrição do lote 5 viva com a vaga já ganha.
+   * Sempre a ÚLTIMA trava da transação (as outras vêm antes): sem ciclo.
+   */
+  private lockDoCpf(tx: Tx, temporadaId: string, cpf: string) {
+    return this.lock(tx, `colonia-cpf:${temporadaId}:${cpf}`);
+  }
+
+  /**
+   * As filas de sorteio em que o CPF está esperando — inscrito antes do
+   * sorteio ou suplente depois dele —, em ordem de lote.
+   */
+  private filasDoCpf(tx: Tx, temporadaId: string, cpf: string, excetoLoteId?: string) {
+    return tx.coloniaSorteioInscricao.findMany({
+      where: {
+        temporadaId,
+        cpf,
+        ...(excetoLoteId ? { loteId: { not: excetoLoteId } } : {}),
+        OR: [
+          { status: StatusSorteioInscricao.INSCRITO },
+          { status: StatusSorteioInscricao.NAO_SORTEADO, posicaoSuplente: { not: null }, reservaId: null },
+        ],
+      },
+      select: { id: true, loteId: true, lote: { select: { numero: true } } },
+      orderBy: { lote: { numero: 'asc' } },
     });
-    if (inscricao) throw new ConflictException('Este CPF já está na fila de sorteio desta temporada.');
+  }
+
+  /**
+   * Quem ganhou uma vaga sai das outras filas — "o usuário pode participar
+   * dos dois sorteios, mas se ganhar em um, automaticamente é apagado"
+   * (24/12/2026). Apagar seria perder o registro: a inscrição fica, CANCELADO
+   * e com o motivo. Devolve os números dos lotes de que saiu.
+   */
+  private async sairDasFilas(tx: Tx, temporadaId: string, cpf: string, motivo: string, excetoLoteId?: string) {
+    const filas = await this.filasDoCpf(tx, temporadaId, cpf, excetoLoteId);
+    if (filas.length === 0) return [];
+    await tx.coloniaSorteioInscricao.updateMany({
+      where: { id: { in: filas.map((f) => f.id) } },
+      data: { status: StatusSorteioInscricao.CANCELADO, motivoSaida: motivo },
+    });
+    return filas.map((f) => f.lote.numero);
   }
 
   /**
@@ -301,7 +364,8 @@ export class ColoniaService {
       const ventiladorDiretoDisponivel = quartosLote.some((q) => q.climatizacao === 'VENTILADOR' && q.modoReserva === 'RESERVA_DIRETA' && q.disponivel);
 
       return {
-        lote: { id: lote.id, numero: lote.numero, dataInicio: lote.dataInicio, dataFim: lote.dataFim },
+        // `sorteio`: lote só de sorteio (o fim de semana) — 24/12/2026.
+        lote: { id: lote.id, numero: lote.numero, dataInicio: lote.dataInicio, dataFim: lote.dataFim, sorteio: lote.soSorteio },
         quartos: quartosLote,
         arDisponivel,
         ventiladorDiretoDisponivel,
@@ -339,10 +403,11 @@ export class ColoniaService {
     try {
       const tentadas = new Set<string>();
       let reserva: ColoniaReserva | null = null;
+      let saiuDasFilas: number[] = [];
       for (let troca = 0; !reserva; troca++) {
         tentadas.add(quartoId);
         try {
-          reserva = await this.reservarAcomodacao(dto, quartoId, cpf, ctx);
+          ({ reserva, saiuDasFilas } = await this.reservarAcomodacao(dto, quartoId, cpf, ctx));
         } catch (e) {
           if (!(e instanceof VagaTomada) || troca >= TROCAS_NA_DISPUTA) throw e;
           const outra = await this.outraLivreDaMesmaOpcao(dto.loteId, dto.quartoId, tentadas);
@@ -355,9 +420,10 @@ export class ColoniaService {
       await this.auditar(AcaoAuditoria.CREATE, `Reserva direta CONFIRMADA (lote ${dto.loteId})`, ctx, {
         ok: true, reservaId: reserva.id, loteId: dto.loteId, quartoId: reserva.quartoId, cpf,
         ...(reserva.quartoId !== dto.quartoId ? { quartoPedido: dto.quartoId } : {}),
+        ...(saiuDasFilas.length ? { saiuDasFilasDosLotes: saiuDasFilas } : {}),
         ip: ctx.ip, em: new Date().toISOString(), marcoCivil: 'Lei 12.965/2014',
       });
-      return reserva;
+      return { ...reserva, saiuDasFilas };
     } catch (e) {
       const err = this.traduzir(e);
       await this.auditar(AcaoAuditoria.CREATE, `Reserva direta NEGADA: ${err.message}`, ctx, {
@@ -388,8 +454,15 @@ export class ColoniaService {
         throw new BadRequestException('Esta acomodação só é liberada por sorteio ou alocação da diretoria.');
 
       const { formulario, respostas } = this.conferirFormulario(temporada, dto);
-      await this.garantirCpfLivre(tx, temporada.id, cpf);
+      await this.lockDoCpf(tx, temporada.id, cpf);
+      await this.garantirSemVaga(tx, temporada.id, cpf);
       await this.garantirFiliadoNaoDesfiliado(tx, cpf);
+
+      // Quem espera um sorteio e reserva direto fica com a vaga certa e sai
+      // da fila — mas só depois de saber disso: a tela pergunta e reenvia
+      // com `sairDasFilas` (24/12/2026).
+      const filas = await this.filasDoCpf(tx, temporada.id, cpf);
+      if (filas.length && !dto.sairDasFilas) throw new EmFilaDeSorteio(filas.map((f) => f.lote.numero));
 
       const jaOcupado = await tx.coloniaReserva.findFirst({
         where: { loteId: dto.loteId, quartoId, status: StatusReserva.CONFIRMADA },
@@ -397,7 +470,7 @@ export class ColoniaService {
       });
       if (jaOcupado) throw new VagaTomada();
 
-      return tx.coloniaReserva.create({
+      const reserva = await tx.coloniaReserva.create({
         data: {
           temporadaId: temporada.id,
           loteId: dto.loteId,
@@ -408,6 +481,8 @@ export class ColoniaService {
           ipConsentimento: ctx.ip,
         },
       });
+      const saiuDasFilas = await this.sairDasFilas(tx, temporada.id, cpf, `Reservou direto no Lote ${lote.numero}`);
+      return { reserva, saiuDasFilas };
     });
   }
 
@@ -465,14 +540,21 @@ export class ColoniaService {
         if (!lote) throw new NotFoundException('Lote não encontrado nesta temporada.');
         if (!(await this.sorteioHabilitado(tx, dto.loteId)))
           throw new BadRequestException(
-            'O sorteio deste lote ainda não abriu: ele abre quando as vagas de reserva direta acabam e ainda há vaga de sorteio livre.',
+            lote.soSorteio
+              ? 'As vagas do sorteio deste lote já foram preenchidas.'
+              : 'O sorteio deste lote ainda não abriu: ele abre quando as vagas de reserva direta acabam e ainda há vaga de sorteio livre.',
           );
 
         const { formulario, respostas } = this.conferirFormulario(temporada, dto);
-        await this.garantirCpfLivre(tx, temporada.id, cpf);
+        await this.lockDoCpf(tx, temporada.id, cpf);
+        await this.garantirSemVaga(tx, temporada.id, cpf);
+        // Um sorteio por lote; em lotes diferentes, quantos quiser.
+        const filas = await this.filasDoCpf(tx, temporada.id, cpf);
+        if (filas.some((f) => f.loteId === dto.loteId))
+          throw new ConflictException('Este CPF já está na fila do sorteio deste lote.');
         await this.garantirFiliadoNaoDesfiliado(tx, cpf);
 
-        return tx.coloniaSorteioInscricao.create({
+        const criada = await tx.coloniaSorteioInscricao.create({
           data: {
             temporadaId: temporada.id,
             loteId: dto.loteId,
@@ -481,11 +563,14 @@ export class ColoniaService {
             ipInscricao: ctx.ip,
           },
         });
+        // O comprovante lembra: "você também concorre no Lote 5".
+        return { ...criada, outrasFilas: filas.map((f) => f.lote.numero) };
       });
 
       // Marco Civil (Lei 12.965/2014): registro de data/hora + IP da requisição.
       await this.auditar(AcaoAuditoria.CREATE, `Inscrição no sorteio (lote ${dto.loteId})`, ctx, {
         ok: true, inscricaoId: inscricao.id, loteId: dto.loteId, cpf,
+        ...(inscricao.outrasFilas.length ? { tambemNasFilasDosLotes: inscricao.outrasFilas } : {}),
         ip: ctx.ip, em: new Date().toISOString(), marcoCivil: 'Lei 12.965/2014',
       });
       return inscricao;
@@ -531,7 +616,8 @@ export class ColoniaService {
           );
       }
 
-      await this.garantirCpfLivre(tx, lote.temporadaId, cpf);
+      await this.lockDoCpf(tx, lote.temporadaId, cpf);
+      await this.garantirSemVaga(tx, lote.temporadaId, cpf);
       await this.garantirFiliadoNaoDesfiliado(tx, cpf);
 
       const ocupado = await tx.coloniaReserva.findFirst({
@@ -540,7 +626,7 @@ export class ColoniaService {
       });
       if (ocupado) throw new ConflictException('Esta vaga já está reservada neste lote.');
 
-      return tx.coloniaReserva.create({
+      const criada = await tx.coloniaReserva.create({
         data: {
           temporadaId: lote.temporadaId,
           loteId: lote.id,
@@ -553,10 +639,14 @@ export class ColoniaService {
           criadaPor: ctx.userId,
         },
       });
+      // Com a vaga dada pela diretoria, a pessoa sai das filas em que esperava.
+      const saiuDasFilas = await this.sairDasFilas(tx, lote.temporadaId, cpf, `Alocado(a) pela diretoria no Lote ${lote.numero}`);
+      return { ...criada, saiuDasFilas };
     }).catch((e) => { throw this.traduzir(e); });
 
     await this.auditar(AcaoAuditoria.CREATE, `Alocação manual pela diretoria (reserva ${reserva.id})`, ctx, {
       ok: true, reservaId: reserva.id, cpf,
+      ...(reserva.saiuDasFilas.length ? { saiuDasFilasDosLotes: reserva.saiuDasFilas } : {}),
     });
     return reserva;
   }
@@ -568,6 +658,9 @@ export class ColoniaService {
    * estiver vazia. Executado dentro da transação de cancelamento.
    */
   private async promoverProximoSuplente(tx: Tx, cancelada: ColoniaReserva, ctx: Ctx) {
+    // A mesma trava do sorteio: a promoção também tira a pessoa de outras
+    // filas, e as travas de CPF daqui não seguem a ordem das de lá.
+    await this.lock(tx, `colonia-sorteios:${cancelada.temporadaId}`);
     const suplentes = await tx.coloniaSorteioInscricao.findMany({
       where: {
         loteId: cancelada.loteId,
@@ -578,8 +671,11 @@ export class ColoniaService {
       orderBy: { posicaoSuplente: 'asc' },
     });
 
+    const lote = await tx.coloniaLote.findUnique({ where: { id: cancelada.loteId }, select: { numero: true } });
     for (const s of suplentes) {
-      // Suplente já pode ter conseguido vaga por outro meio: pula, mantém a fila.
+      await this.lockDoCpf(tx, cancelada.temporadaId, s.cpf);
+      // Suplente já pode ter conseguido vaga por outro meio: pula, mantém a
+      // fila. (Desde 24/12/2026 quem ganha vaga sai das filas — isto é rede.)
       const jaTemReserva = await tx.coloniaReserva.findFirst({
         where: { temporadaId: cancelada.temporadaId, cpf: s.cpf, status: StatusReserva.CONFIRMADA },
         select: { id: true },
@@ -616,11 +712,15 @@ export class ColoniaService {
         where: { id: s.id },
         data: { status: StatusSorteioInscricao.SORTEADO, reservaId: nova.id },
       });
+      const saiuDasFilas = await this.sairDasFilas(
+        tx, cancelada.temporadaId, s.cpf, `Ficou com a vaga no Lote ${lote?.numero ?? '?'}`, cancelada.loteId,
+      );
       return {
         reservaId: nova.id,
         nomeCompleto: s.nomeCompleto,
         cpf: s.cpf,
         posicaoSuplente: s.posicaoSuplente,
+        saiuDasFilas,
       };
     }
     return null;
@@ -666,6 +766,7 @@ export class ColoniaService {
 
     await this.auditar(AcaoAuditoria.DELETE, `Reserva cancelada pela diretoria (vaga liberada)`, ctx, {
       reservaId: id, motivo, suplentePromovido: promovido?.reservaId ?? null,
+      ...(promovido?.saiuDasFilas.length ? { suplenteSaiuDasFilasDosLotes: promovido.saiuDasFilas } : {}),
     });
     if (promovido)
       await this.auditar(
@@ -702,9 +803,12 @@ export class ColoniaService {
    * era UMA vaga (o quarto 6) — a conta é a mesma com uma ou com várias.
    */
   async realizarSorteio(loteId: string, ctx: Ctx) {
-    const { reservas, vencedores, suplentes } = await this.prisma.$transaction(async (tx) => {
+    const { reservas, vencedores, suplentes, saidas } = await this.prisma.$transaction(async (tx) => {
       const lote = await tx.coloniaLote.findUnique({ where: { id: loteId } });
       if (!lote) throw new NotFoundException('Lote não encontrado.');
+      // Um sorteio por vez na temporada: os contemplados de um saem das filas
+      // dos outros, e dois sorteios ao mesmo tempo disputariam as mesmas pessoas.
+      await this.lock(tx, `colonia-sorteios:${lote.temporadaId}`);
       await this.lock(tx, `sorteio:${loteId}`);
 
       const vagas = await tx.coloniaQuarto.findMany({
@@ -722,11 +826,31 @@ export class ColoniaService {
       const livres = vagas.filter((v) => !tomadas.has(v.id));
       if (livres.length === 0) throw new ConflictException('As vagas de sorteio deste lote já estão ocupadas.');
 
-      const inscritos = await tx.coloniaSorteioInscricao.findMany({
+      const naFila = await tx.coloniaSorteioInscricao.findMany({
         where: { loteId, status: StatusSorteioInscricao.INSCRITO },
         orderBy: { createdAt: 'asc' },
       });
-      if (inscritos.length === 0) throw new BadRequestException('Não há inscritos na fila de sorteio deste lote.');
+      if (naFila.length === 0) throw new BadRequestException('Não há inscritos na fila de sorteio deste lote.');
+
+      // As travas das pessoas, em ordem fixa (duas transações nunca as pegam
+      // em ordens trocadas). Quem já tem vaga na temporada não concorre — não
+      // deveria estar aqui (ganhar vaga tira das filas), mas é a rede.
+      for (const cpf of [...new Set(naFila.map((i) => i.cpf))].sort()) await this.lockDoCpf(tx, lote.temporadaId, cpf);
+      const comVaga = new Set(
+        (await tx.coloniaReserva.findMany({
+          where: { temporadaId: lote.temporadaId, status: StatusReserva.CONFIRMADA, cpf: { in: naFila.map((i) => i.cpf) } },
+          select: { cpf: true },
+        })).map((r) => r.cpf),
+      );
+      const inscritos = naFila.filter((i) => !comVaga.has(i.cpf));
+      if (inscritos.length === 0)
+        throw new BadRequestException('Ninguém na fila deste lote pode concorrer: todos já têm vaga nesta temporada.');
+      const jaTinham = naFila.filter((i) => comVaga.has(i.cpf));
+      if (jaTinham.length)
+        await tx.coloniaSorteioInscricao.updateMany({
+          where: { id: { in: jaTinham.map((i) => i.id) } },
+          data: { status: StatusSorteioInscricao.CANCELADO, motivoSaida: 'Já tinha vaga nesta temporada' },
+        });
 
       const ordem = embaralhar(inscritos);
       const escolhidos = ordem.slice(0, livres.length);
@@ -737,6 +861,7 @@ export class ColoniaService {
         select: { unidadeNome: true, estruturaUnidade: true },
       });
       const criadas: { reserva: ColoniaReserva; quartoNumero: number; quartoNome: string }[] = [];
+      const saidas: { nomeCompleto: string; cpf: string; lotes: number[] }[] = [];
       for (let i = 0; i < escolhidos.length; i++) {
         const escolhido = escolhidos[i];
         const vaga = livres[i];
@@ -770,6 +895,9 @@ export class ColoniaService {
           where: { id: escolhido.id },
           data: { status: StatusSorteioInscricao.SORTEADO, reservaId: novaReserva.id },
         });
+        // Ganhou aqui: sai das filas dos outros lotes (inscrita ou suplente).
+        const lotes = await this.sairDasFilas(tx, lote.temporadaId, escolhido.cpf, `Sorteado(a) no Lote ${lote.numero}`, loteId);
+        if (lotes.length) saidas.push({ nomeCompleto: escolhido.nomeCompleto, cpf: escolhido.cpf, lotes });
         criadas.push({
           reserva: novaReserva,
           quartoNumero: vaga.numero,
@@ -788,7 +916,7 @@ export class ColoniaService {
           },
         });
       }
-      return { reservas: criadas, vencedores: escolhidos, suplentes: restantes };
+      return { reservas: criadas, vencedores: escolhidos, suplentes: restantes, saidas };
     }).catch((e) => { throw this.traduzir(e); });
 
     await this.auditar(AcaoAuditoria.CREATE, `Sorteio auditável realizado (reserva ${reservas[0].reserva.id})`, ctx, {
@@ -800,6 +928,7 @@ export class ColoniaService {
       reservaIds: reservas.map((r) => r.reserva.id),
       cpfVencedores: vencedores.map((v) => v.cpf),
       totalInscritos: suplentes.length + vencedores.length,
+      ...(saidas.length ? { saidasDeOutrasFilas: saidas.map((x) => ({ cpf: x.cpf, lotes: x.lotes })) } : {}),
     });
     const contemplados = vencedores.map((v, i) => ({
       nomeCompleto: v.nomeCompleto, cpf: v.cpf, coren: v.coren, formacao: v.formacao,
@@ -810,6 +939,8 @@ export class ColoniaService {
       vencedor: contemplados[0],
       vencedores: contemplados,
       suplentes: suplentes.map((s, i) => ({ posicao: i + 1, nomeCompleto: s.nomeCompleto, cpf: s.cpf, coren: s.coren, formacao: s.formacao })),
+      // Contemplados que estavam em outras filas e saíram delas.
+      saidas,
     };
   }
 
@@ -1188,7 +1319,7 @@ export class ColoniaService {
       : temporadas.find((t) => t.status === StatusTemporada.ATIVA) ?? temporadas[0];
     if (!temporada) return { temporadas, temporada: null, lotes: [] };
 
-    const [lotes, reservas, inscritos, suplentes] = await Promise.all([
+    const [lotes, reservas, inscritos, suplentes, saidas] = await Promise.all([
       this.prisma.coloniaLote.findMany({
         where: { temporadaId: temporada.id },
         orderBy: { numero: 'asc' },
@@ -1211,6 +1342,12 @@ export class ColoniaService {
           reservaId: null,
         },
         orderBy: { posicaoSuplente: 'asc' },
+      }),
+      // Quem saiu da fila por ter ganhado vaga em outro lote (24/12/2026).
+      this.prisma.coloniaSorteioInscricao.findMany({
+        where: { temporadaId: temporada.id, status: StatusSorteioInscricao.CANCELADO },
+        select: { id: true, loteId: true, nomeCompleto: true, cpf: true, motivoSaida: true, posicaoSuplente: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
       }),
     ]);
 
@@ -1262,7 +1399,7 @@ export class ColoniaService {
       const sorteioManual = rLote.some((r) => r.quarto.modoReserva === 'SORTEIO_OU_MANUAL' && r.alocacaoManual);
 
       return {
-        lote: { id: lote.id, numero: lote.numero, dataInicio: lote.dataInicio, dataFim: lote.dataFim },
+        lote: { id: lote.id, numero: lote.numero, dataInicio: lote.dataInicio, dataFim: lote.dataFim, sorteio: lote.soSorteio },
         quartos: lote.quartos.map((q) => ({
           id: q.id, numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva,
           ...descricaoDaUnidade(q, temporada),
@@ -1317,6 +1454,12 @@ export class ColoniaService {
             respostas: respostasGravadas(s.respostas),
             ...resolver(s.cpf, s.nomeCompleto),
             sincronizadoEm: s.filiadoSincronizadoEm,
+          })),
+        // Saíram desta fila (ganharam vaga em outro lote): o registro fica à vista.
+        saidas: saidas
+          .filter((x) => x.loteId === lote.id)
+          .map((x) => ({
+            id: x.id, nomeCompleto: x.nomeCompleto, cpf: x.cpf, motivo: x.motivoSaida, posicao: x.posicaoSuplente,
           })),
         sorteioHabilitado: estado.sorteioHabilitado,
         esgotado: estado.esgotado,
@@ -1374,6 +1517,8 @@ export class ColoniaService {
       'Tipo', 'Lote', 'Acomodacao', 'TipoAcomodacao', 'OQueTem', 'Origem', 'Status', 'Nome', 'CPF', 'DataNascimento', 'COREN', 'Formacao',
       'Telefone', 'Email', 'LocalTrabalho1', 'LocalTrabalho2', 'Cidade', 'Estado',
       'AceiteTermoNoShow', 'ConsentimentoLGPD', 'ConsentimentoEm', 'IP', 'CriadoEm',
+      // Por que a inscrição saiu da fila (CANCELADO): "Sorteado(a) no Lote 1".
+      'SaiuDaFila',
     ];
     // As perguntas da temporada, uma coluna cada, no FIM: quem já tem a
     // planilha montada pela posição das colunas de sempre não perde nada.
@@ -1398,7 +1543,7 @@ export class ColoniaService {
         'RESERVA', r.lote.numero, a.nome, a.tipo, a.comodidades.join(', '), r.origem, r.status,
         r.nomeCompleto, r.cpf, fmtNasc(r.dataNascimento), r.coren, r.formacao, r.telefone, r.email, r.localTrabalho1, r.localTrabalho2,
         r.cidade, r.estado, r.aceiteTermoNoShow ? 'Sim' : 'Nao', r.consentimentoLgpd ? 'Sim' : 'Nao',
-        r.consentimentoEm?.toISOString() ?? '', r.ipConsentimento, r.createdAt.toISOString(),
+        r.consentimentoEm?.toISOString() ?? '', r.ipConsentimento, r.createdAt.toISOString(), '',
         ...colunasDasRespostas(r),
       ].map(esc).join(';'));
     }
@@ -1410,7 +1555,7 @@ export class ColoniaService {
         'INSCRICAO_SORTEIO', i.lote.numero, vaga?.nome ?? '', vaga?.tipo ?? '', vaga?.comodidades.join(', ') ?? '', 'SORTEIO', i.status,
         i.nomeCompleto, i.cpf, fmtNasc(i.dataNascimento), i.coren, i.formacao, i.telefone, i.email, i.localTrabalho1, i.localTrabalho2,
         i.cidade, i.estado, i.aceiteTermoNoShow ? 'Sim' : 'Nao', i.consentimentoLgpd ? 'Sim' : 'Nao',
-        i.consentimentoEm?.toISOString() ?? '', i.ipInscricao, i.createdAt.toISOString(),
+        i.consentimentoEm?.toISOString() ?? '', i.ipInscricao, i.createdAt.toISOString(), i.motivoSaida ?? '',
         ...colunasDasRespostas(i),
       ].map(esc).join(';'));
     }

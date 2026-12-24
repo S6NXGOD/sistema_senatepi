@@ -22,11 +22,11 @@ import {
   getPainelAdmin, setStatusTemporada, cancelarReserva, executarSorteio,
   definirDataSorteio,
   formatarPeriodoLote, formatarDataHoraLote, FORMACAO_LABEL, mascaraCpf,
-  AVISO_NOSHOW_24H, prazoCancelamento24h, acomodacaoDoOcupante,
+  AVISO_NOSHOW_24H, prazoCancelamento24h, acomodacaoDoOcupante, lotesPorExtenso,
   LotePainel, Ocupante, TemporadaResumo, FormacaoColonia, QuartoDisp,
 } from '@/lib/colonia';
 import {
-  acomodacaoDe, intervaloDaTemporada, noitesEntre, resumoDasUnidades,
+  acomodacaoDe, contar, intervaloDaTemporada, noitesEntre, palavrasDaTemporada, resumoDasUnidades,
   rotuloNoites, tituloDoSorteio, unidadeDaConfiguracao, vagasDeSorteio,
 } from '@/lib/colonia-temporada';
 import { ChipsDeComodidades, LinhaDasCamas, iconeDoTipo } from '@/components/colonia/comodidades';
@@ -68,7 +68,7 @@ export default function ColoniaGestaoPage() {
   const qc = useQueryClient();
   const [alocar, setAlocar] = useState<{ loteId: string; numero: number; quartos: LotePainel['quartos']; sorteioInscritos: number } | null>(null);
   const [confirmar, setConfirmar] = useState<Ocupante | null>(null);
-  const [sorteioModal, setSorteioModal] = useState<{ lote: LotePainel['lote']; inscritos: LotePainel['inscritos'] } | null>(null);
+  const [sorteioModal, setSorteioModal] = useState<{ lote: LotePainel['lote']; inscritos: LotePainel['inscritos']; titulo: string } | null>(null);
   const [detalhe, setDetalhe] = useState<{ ocupante: Ocupante; lote: LotePainel['lote']; campanha: string } | null>(null);
   const [participante, setParticipante] = useState<ParticipanteDetalhe | null>(null);
   const [sincronizar, setSincronizar] = useState<SyncArg | null>(null);
@@ -86,9 +86,19 @@ export default function ColoniaGestaoPage() {
   const t = data?.temporada;
   const { user } = useAuth();
   const pode = podeEditar(user?.role, user?.permissoes, 'colonia');
-  // As vagas de sorteio da temporada (julho: o quarto 6) — nenhuma, nada de sorteio na tela.
-  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos), (q: QuartoDisp) => acomodacaoDe(q, t));
-  const tituloSorteio = tituloDoSorteio(vagas);
+  // As vagas de sorteio dos lotes de sempre (julho: o quarto 6). O lote só
+  // de sorteio (o fim de semana, 24/12/2026) tem o título dele: "Sorteio do
+  // Lote 1 — 4 chalés". Nenhum dos dois, nada de sorteio na tela.
+  const vagas = vagasDeSorteio(
+    (data?.lotes ?? []).filter((l) => !l.lote.sorteio).flatMap((l) => l.quartos), (q: QuartoDisp) => acomodacaoDe(q, t),
+  );
+  const tituloDosDiretos = tituloDoSorteio(vagas);
+  const tituloDoLote = (l: LotePainel) => {
+    if (!l.lote.sorteio) return tituloDosDiretos;
+    const palavras = palavrasDaTemporada(l.quartos.map((q) => acomodacaoDe(q, t).tipo));
+    return `Sorteio do Lote ${l.lote.numero} — ${contar(l.quartos.length, palavras)}`;
+  };
+  const temSorteio = !!tituloDosDiretos || (data?.lotes ?? []).some((l) => l.lote.sorteio);
   // A reserva a cancelar é de vaga de sorteio? Então quem assume é o suplente, não o público.
   const loteDoConfirmar = confirmar ? (data?.lotes ?? []).find((l) => l.ocupacao.some((o) => o.reservaId === confirmar.reservaId)) : undefined;
   const confirmarDeSorteio = loteDoConfirmar?.quartos.find((q) => q.numero === confirmar?.quartoNumero)?.modoReserva === 'SORTEIO_OU_MANUAL';
@@ -115,9 +125,10 @@ export default function ColoniaGestaoPage() {
     mutationFn: (reservaId: string) => cancelarReserva(reservaId, 'Cancelado pela diretoria'),
     onSuccess: (r: any) => {
       const prom = r?.suplentePromovido;
+      const saiu: number[] = Array.isArray(prom?.saiuDasFilas) ? prom.saiuDasFilas : [];
       toast.success(
         prom
-          ? `Reserva cancelada — suplente ${prom.nomeCompleto} (${prom.posicaoSuplente}º) assumiu a vaga.`
+          ? `Reserva cancelada — suplente ${prom.nomeCompleto} (${prom.posicaoSuplente}º) assumiu a vaga${saiu.length ? ` e saiu da fila ${lotesPorExtenso(saiu)}` : ''}.`
           : 'Reserva cancelada — vaga devolvida ao público',
       );
       setConfirmar(null);
@@ -209,7 +220,7 @@ export default function ColoniaGestaoPage() {
           <ResumoDaTemporada temporada={t} lotes={data!.lotes} pode={pode} />
 
           {/* Agenda do sorteio público (data/hora anunciada aos inscritos) — só se a temporada tem sorteio */}
-          {tituloSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
+          {temSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
 
           {/* Aviso global: prazo de cancelamento (Termo de No-Show) */}
           <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200">
@@ -231,12 +242,12 @@ export default function ColoniaGestaoPage() {
             </Card>
           )}
           {data!.lotes.map((l) => (
-            <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloSorteio}
+            <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloDoLote(l)}
               onCancelar={(oc) => setConfirmar(oc)}
               onDetalhes={(oc) => setDetalhe({ ocupante: oc, lote: l.lote, campanha: t.nome })}
               onDetalheParticipante={setParticipante}
               onAlocar={() => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length })}
-              onAbrirSorteio={() => setSorteioModal({ lote: l.lote, inscritos: l.inscritos })}
+              onAbrirSorteio={() => setSorteioModal({ lote: l.lote, inscritos: l.inscritos, titulo: tituloDoLote(l) ?? 'Sorteio' })}
               onSincronizar={onSincronizar}
             />
           ))}
@@ -277,7 +288,7 @@ export default function ColoniaGestaoPage() {
       {/* Sorteio Auditável (modal com mascaramento LGPD + suspense + selo) */}
       {sorteioModal && (
         <DrawModal
-          titulo={tituloSorteio ?? 'Sorteio'}
+          titulo={sorteioModal.titulo}
           unidade={t?.unidadeNome || 'Quarto'}
           lote={sorteioModal.lote}
           inscritos={sorteioModal.inscritos}
@@ -387,7 +398,9 @@ function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDeta
           <CardTitle className="flex items-center gap-2">
             Lote {l.lote.numero}
             {l.esgotado && <Badge className="bg-muted text-muted-foreground">Esgotado</Badge>}
-            {l.sorteioHabilitado && <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Sorteio aberto</Badge>}
+            {l.lote.sorteio ? (
+              <Badge className="gap-1 bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"><Ticket className="h-3 w-3" /> Só sorteio</Badge>
+            ) : l.sorteioHabilitado && <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Sorteio aberto</Badge>}
           </CardTitle>
           <p className="text-xs text-muted-foreground">
             {formatarPeriodoLote(l.lote.dataInicio, l.lote.dataFim)} · {rotuloNoites(noitesEntre(l.lote.dataInicio, l.lote.dataFim))}
@@ -486,6 +499,24 @@ function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDeta
               ))}
             </ul>
           </div>
+        )}
+
+        {/* Saíram da fila deste lote: ganharam vaga em outro (24/12/2026). O registro fica à vista. */}
+        {(l.saidas?.length ?? 0) > 0 && (
+          <details className="rounded-lg border border-dashed p-3 text-sm">
+            <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
+              {l.saidas!.length === 1 ? '1 pessoa saiu' : `${l.saidas!.length} pessoas saíram`} da fila deste lote — ganharam vaga em outro
+            </summary>
+            <ul className="mt-2 space-y-1">
+              {l.saidas!.map((x) => (
+                <li key={x.id} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                  <span className="font-medium">{x.nomeCompleto}</span>
+                  <span className="text-muted-foreground">{mascararCpf(x.cpf)}</span>
+                  {x.motivo && <span className="text-muted-foreground">· {x.motivo}</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
       </CardContent>
     </Card>
@@ -875,8 +906,10 @@ function RespostasDoFormulario({ respostas }: { respostas?: { id: string; pergun
 function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaResumo; lotes: LotePainel[]; pode: boolean }) {
   const inicio = lotes.length ? lotes.reduce((a, b) => (a.lote.dataInicio <= b.lote.dataInicio ? a : b)).lote.dataInicio : null;
   const fim = lotes.length ? lotes.reduce((a, b) => (a.lote.dataFim >= b.lote.dataFim ? a : b)).lote.dataFim : null;
-  // A lista de acomodações é a mesma em todos os lotes: a do primeiro basta.
-  const unidades = (lotes[0]?.quartos ?? []).map((q) =>
+  // A lista de acomodações é a mesma em todos os lotes: a de um lote de
+  // sempre basta (no lote só de sorteio todas aparecem como de sorteio).
+  const deSorteio = lotes.filter((l) => l.lote.sorteio).length;
+  const unidades = ((lotes.find((l) => !l.lote.sorteio) ?? lotes[0])?.quartos ?? []).map((q) =>
     unidadeDaConfiguracao(q, { unidadeNome: temporada.unidadeNome, estruturaUnidade: temporada.estrutura }));
   const local = temporada.local;
   const onde = [local?.nome, local?.cidade].filter(Boolean).join(' · ');
@@ -899,7 +932,15 @@ function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaRes
         </Linha>
         <Linha Icon={CalendarRange} rotulo="Quando">
           {inicio && fim
-            ? <>{intervaloDaTemporada(inicio, fim)} <span className="font-normal text-muted-foreground">· {lotes.length} {lotes.length === 1 ? 'lote' : 'lotes'}</span></>
+            ? (
+              <>
+                {intervaloDaTemporada(inicio, fim)}{' '}
+                <span className="font-normal text-muted-foreground">
+                  · {lotes.length} {lotes.length === 1 ? 'lote' : 'lotes'}
+                  {deSorteio > 0 && <span className="text-amber-700 dark:text-amber-400"> ({deSorteio === lotes.length ? 'todos' : deSorteio} por sorteio)</span>}
+                </span>
+              </>
+            )
             : <span className="text-muted-foreground">Sem lotes</span>}
         </Linha>
         <Linha Icon={BedDouble} rotulo="Acomodações">

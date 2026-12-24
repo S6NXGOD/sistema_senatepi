@@ -1,5 +1,6 @@
 import {
   DESENHO_JULHO,
+  periodosParaSalvar,
   acomodacaoDe,
   agruparEmCartoes,
   alternarComodidade,
@@ -532,5 +533,29 @@ describe('exibição', () => {
     expect(momentoCurto('2026-07-10T13:00:00.000Z')).toBe('sex, 10/07 · 10h');
     expect(intervaloDaTemporada(JULHO_2026[0].dataInicio, JULHO_2026[4].dataFim)).toBe('10/07 a 20/07/2026');
     expect(intervaloDaTemporada(null, null)).toBeNull();
+  });
+});
+
+describe('os lotes como vão ao servidor — o sorteio só quando precisa (24/12/2026)', () => {
+  const sexta = { id: 'L1', dataInicio: '2027-01-22T14:00:00-03:00', dataFim: '2027-01-24T12:00:00-03:00' };
+  const domingo = { id: 'L2', dataInicio: '2027-01-24T14:00:00-03:00', dataFim: '2027-01-26T12:00:00-03:00' };
+
+  it('ninguém marcou sorteio: sai como sempre saiu (a API anterior não recusa nada)', () => {
+    const lista = [{ ...sexta, sorteio: false }, domingo, { dataInicio: domingo.dataFim, dataFim: '2027-01-28T12:00:00-03:00' }];
+    expect(periodosParaSalvar(lista, [sexta, domingo])).toEqual([
+      { id: 'L1', dataInicio: sexta.dataInicio, dataFim: sexta.dataFim },
+      { id: 'L2', dataInicio: domingo.dataInicio, dataFim: domingo.dataFim },
+      { dataInicio: domingo.dataFim, dataFim: '2027-01-28T12:00:00-03:00' },
+    ]);
+  });
+
+  it('marcado vai `true`; desmarcado de um que ERA de sorteio vai `false`; o resto não leva o campo', () => {
+    const iniciais = [{ ...sexta, sorteio: true }, domingo];
+    const lista = [{ ...sexta, sorteio: false }, { ...domingo, sorteio: true }, { dataInicio: 'x', dataFim: 'y', sorteio: true }];
+    expect(periodosParaSalvar(lista, iniciais)).toEqual([
+      { id: 'L1', dataInicio: sexta.dataInicio, dataFim: sexta.dataFim, sorteio: false },
+      { id: 'L2', dataInicio: domingo.dataInicio, dataFim: domingo.dataFim, sorteio: true },
+      { dataInicio: 'x', dataFim: 'y', sorteio: true },
+    ]);
   });
 });

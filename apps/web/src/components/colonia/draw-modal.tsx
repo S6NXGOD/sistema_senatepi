@@ -236,6 +236,20 @@ export function DrawModal({
                 </div>
               )}
 
+              {/* Quem ganhou aqui e esperava em outros sorteios saiu de lá (24/12/2026) */}
+              {(resultado.saidas?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="mb-1 flex items-center gap-1.5 font-semibold"><Ticket className="h-3.5 w-3.5" /> Saíram das outras filas</p>
+                  <ul className="space-y-0.5">
+                    {resultado.saidas!.map((x) => (
+                      <li key={x.cpf}>
+                        {nome(x.nomeCompleto)} — {x.lotes.length === 1 ? `Lote ${x.lotes[0]}` : `Lotes ${x.lotes.join(', ')}`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* Selo de auditoria */}
               <div className="rounded-lg border border-dashed border-brand-600/50 bg-muted/40 p-3">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-brand-800 dark:text-brand-400">

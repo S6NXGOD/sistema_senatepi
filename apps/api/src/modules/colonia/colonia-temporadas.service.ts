@@ -22,6 +22,7 @@ import {
   errosDoFormulario,
   formularioDaTemporada,
   limparComodidades,
+  modoNoLote,
   planejarEstrutura,
   slugValido,
   urlDeMapaValida,
@@ -102,14 +103,18 @@ export class ColoniaTemporadasService {
 
     // A lista de acomodações é a mesma em todos os lotes; a união por número
     // cobre um lote que tenha ficado diferente (não deveria, mas não some).
+    // O jeito de reservar de cada uma vem de um lote de SEMPRE: no lote só de
+    // sorteio todas são sorteadas, e isso não diz nada sobre ela. Sem nenhum
+    // lote de sempre, ela é direta — o que vale quando um lote assim nascer.
     const unidades = new Map<number, EstruturaAtual['unidades'][number]>();
-    for (const l of lotes)
+    const deSempreAntes = [...lotes].sort((a, b) => Number(a.soSorteio) - Number(b.soSorteio));
+    for (const l of deSempreAntes)
       for (const q of l.quartos)
         if (!unidades.has(q.numero))
           unidades.set(q.numero, {
             numero: q.numero,
             climatizacao: q.climatizacao,
-            modoReserva: q.modoReserva,
+            modoReserva: l.soSorteio ? 'RESERVA_DIRETA' : q.modoReserva,
             descricao: descricaoDaUnidade(q, temporada ?? {}),
             historico: 0,
           });
@@ -125,6 +130,7 @@ export class ColoniaTemporadasService {
         dataInicio: l.dataInicio,
         dataFim: l.dataFim,
         historico: contagem(reservasPorLote, l.id) + contagem(inscricoesPorLote, l.id),
+        sorteio: l.soSorteio,
       })),
       unidades: [...unidades.values()].sort((a, b) => a.numero - b.numero),
       filaDoSorteio,
@@ -164,6 +170,8 @@ export class ColoniaTemporadasService {
         dataInicio: l.dataInicio,
         dataFim: l.dataFim,
         travado: l.historico > 0,
+        // Só de sorteio (o fim de semana) — desde 24/12/2026.
+        sorteio: l.sorteio === true,
       })),
       unidades: atual.unidades.map((u) => ({
         numero: u.numero,
@@ -222,7 +230,12 @@ export class ColoniaTemporadasService {
 
   private pedidoDe(dto: ConfigTemporadaDto): { periodos: PeriodoPedido[]; unidades: UnidadePedida[] } {
     return {
-      periodos: dto.periodos.map((p) => ({ id: p.id || undefined, dataInicio: new Date(p.dataInicio), dataFim: new Date(p.dataFim) })),
+      periodos: dto.periodos.map((p) => ({
+        id: p.id || undefined,
+        dataInicio: new Date(p.dataInicio),
+        dataFim: new Date(p.dataFim),
+        sorteio: p.sorteio,
+      })),
       unidades: dto.unidades.map((u): UnidadePedida => {
         // Sem `tipo`, é a tela anterior (só ar/ventilador e o modo).
         if (!u.tipo) return { numero: u.numero, climatizacao: u.climatizacao ?? 'VENTILADOR', modoReserva: u.modoReserva };
@@ -279,7 +292,10 @@ export class ColoniaTemporadasService {
       await tx.coloniaLote.deleteMany({ where: { id: { in: plano.lotesRemover }, temporadaId } });
     }
     for (const a of plano.lotesAtualizar)
-      await tx.coloniaLote.update({ where: { id: a.id }, data: { dataInicio: a.dataInicio, dataFim: a.dataFim } });
+      await tx.coloniaLote.update({
+        where: { id: a.id },
+        data: { dataInicio: a.dataInicio, dataFim: a.dataFim, soSorteio: a.sorteio },
+      });
 
     // Numeração: tira todo mundo do caminho do índice único (temporada,
     // número) antes de gravar os números finais.
@@ -290,7 +306,9 @@ export class ColoniaTemporadasService {
     for (let i = 0; i < plano.lotesCriar.length; i++) {
       const c = plano.lotesCriar[i];
       const lote = await tx.coloniaLote.create({
-        data: { id: randomUUID(), temporadaId, numero: 200000 + i, dataInicio: c.dataInicio, dataFim: c.dataFim },
+        data: {
+          id: randomUUID(), temporadaId, numero: 200000 + i, dataInicio: c.dataInicio, dataFim: c.dataFim, soSorteio: c.sorteio,
+        },
       });
       criadosIds.push(lote.id);
     }
@@ -310,11 +328,13 @@ export class ColoniaTemporadasService {
         where: { lote: { temporadaId }, numero: { in: plano.unidadesRemover } },
       });
     }
+    // No lote só de sorteio a acomodação muda o que é, mas segue sorteada.
     for (const u of plano.unidadesAtualizar)
-      await tx.coloniaQuarto.updateMany({
-        where: { lote: { temporadaId }, numero: u.numero },
-        data: this.colunasDaUnidade(u),
-      });
+      for (const soSorteio of [false, true])
+        await tx.coloniaQuarto.updateMany({
+          where: { lote: { temporadaId, soSorteio }, numero: u.numero },
+          data: { ...this.colunasDaUnidade(u), modoReserva: modoNoLote(soSorteio, u.modoReserva) },
+        });
 
     // Cada lote termina com TODAS as acomodações pedidas — inclusive os lotes
     // novos (que nasceram sem nenhuma) e as acomodações novas nos lotes antigos.
@@ -327,9 +347,24 @@ export class ColoniaTemporadasService {
       const tem = new Set(l.quartos.map((q) => q.numero));
       for (const u of pedido.unidades)
         if (!tem.has(u.numero))
-          faltando.push({ id: randomUUID(), loteId: l.id, numero: u.numero, ...this.colunasDaUnidade(u) });
+          faltando.push({
+            id: randomUUID(), loteId: l.id, numero: u.numero,
+            ...this.colunasDaUnidade(u), modoReserva: modoNoLote(l.soSorteio, u.modoReserva),
+          });
     }
     if (faltando.length) await tx.coloniaQuarto.createMany({ data: faltando });
+
+    // O lote que trocou de jeito (direto ⇄ só sorteio) refaz o jeito de cada
+    // acomodação dele. Só lote SEM histórico chega aqui (planejarEstrutura).
+    for (const loteId of plano.lotesRemodelar) {
+      const lote = lotes.find((l) => l.id === loteId);
+      if (!lote) continue;
+      for (const modo of ['RESERVA_DIRETA', 'SORTEIO_OU_MANUAL'] as const) {
+        const numeros = pedido.unidades.filter((u) => modoNoLote(lote.soSorteio, u.modoReserva) === modo).map((u) => u.numero);
+        if (numeros.length)
+          await tx.coloniaQuarto.updateMany({ where: { loteId, numero: { in: numeros } }, data: { modoReserva: modo } });
+      }
+    }
 
     return plano;
   }
@@ -405,7 +440,8 @@ export class ColoniaTemporadasService {
 
     const mudancas = [
       plano.lotesCriar.length && `${plano.lotesCriar.length} lote(s) novo(s)`,
-      plano.lotesAtualizar.length && `${plano.lotesAtualizar.length} lote(s) com data nova`,
+      plano.lotesAtualizar.length && `${plano.lotesAtualizar.length} lote(s) alterado(s)`,
+      plano.lotesRemodelar.length && `${plano.lotesRemodelar.length} lote(s) trocado(s) entre reserva direta e sorteio`,
       plano.lotesRemover.length && `${plano.lotesRemover.length} lote(s) removido(s)`,
       plano.unidadesCriar.length && `${plano.unidadesCriar.length} acomodação(ões) nova(s)`,
       plano.unidadesAtualizar.length && `${plano.unidadesAtualizar.length} acomodação(ões) alterada(s)`,

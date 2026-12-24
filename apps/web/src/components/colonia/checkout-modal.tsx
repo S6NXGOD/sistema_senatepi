@@ -1,20 +1,20 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import {
   X, Loader2, ShieldCheck, Ticket, CheckCircle2, FileDown, Eye,
-  CalendarCheck2, CalendarX2, type LucideIcon,
+  CalendarCheck2, CalendarX2, Info, type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import {
   FORMACAO_OPCOES, SUFIXO_COREN,
-  ApresentacaoTemporada, CheckoutPayload, QuartoDisp, formatarDataHoraLote, mascaraCpf, mascaraTelefone, montarCoren,
-  postReservaDireta, postSorteio, soDigitos,
+  ApresentacaoTemporada, CheckoutPayload, QuartoDisp, formatarDataHoraLote, lotesDaFilaNoErro, lotesPorExtenso,
+  mascaraCpf, mascaraTelefone, montarCoren, postReservaDireta, postSorteio, soDigitos,
 } from '@/lib/colonia';
 import { acomodacaoDe, type DescricaoDaUnidade } from '@/lib/colonia-temporada';
 import {
@@ -70,6 +70,7 @@ export function CheckoutModal({
   opcao,
   quartosDoLote = [],
   previa = false,
+  variosSorteios = false,
   onClose,
   onReservado,
 }: {
@@ -88,6 +89,8 @@ export function CheckoutModal({
   quartosDoLote?: QuartoDisp[];
   /** Prévia da configuração: nada é gravado. */
   previa?: boolean;
+  /** A temporada tem sorteio em mais de um lote: a inscrição explica que dá para concorrer em vários. */
+  variosSorteios?: boolean;
   onClose: () => void;
   onReservado: () => void;
 }) {
@@ -95,6 +98,12 @@ export function CheckoutModal({
   const schema = useMemo(() => esquemaDoCheckout(formulario), [formulario]);
   const [enviando, setEnviando] = useState(false);
   const [sucesso, setSucesso] = useState<ComprovanteInfo | null>(null);
+  // A reserva direta de quem espera um sorteio: o servidor avisa (409) e a
+  // pessoa decide — reservar e sair da fila, ou continuar no sorteio.
+  const [naFila, setNaFila] = useState<number[] | null>(null);
+  const sairDasFilas = useRef(false);
+  // Depois do envio: as filas que deixou (reserva) ou em que também concorre (inscrição).
+  const [recado, setRecado] = useState<string | null>(null);
   const {
     register, control, watch, handleSubmit, formState: { errors },
   } = useForm<ValoresDoCheckout>({
@@ -163,7 +172,20 @@ export function CheckoutModal({
     try {
       const res = tipo === 'SORTEIO'
         ? await postSorteio({ ...payload, slug, loteId: lote.id })
-        : await postReservaDireta({ ...payload, slug, loteId: lote.id, quartoId: quarto!.id });
+        : await postReservaDireta({
+          ...payload, slug, loteId: lote.id, quartoId: quarto!.id,
+          // Só na segunda tentativa, depois do "sim": a API anterior nunca recebe o campo.
+          ...(sairDasFilas.current ? { sairDasFilas: true } : {}),
+        });
+      const saiu = (res as { saiuDasFilas?: unknown })?.saiuDasFilas;
+      const outras = (res as { outrasFilas?: unknown })?.outrasFilas;
+      const numeros = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is number => typeof n === 'number') : []);
+      if (numeros(saiu).length)
+        setRecado(`Você saiu ${numeros(saiu).length === 1 ? 'da fila do sorteio' : 'das filas dos sorteios'} ${lotesPorExtenso(numeros(saiu))}.`);
+      else if (numeros(outras).length)
+        setRecado(
+          `Você também concorre no sorteio ${lotesPorExtenso(numeros(outras))}. Se for sorteado(a) em um, sai das outras filas sozinho(a).`,
+        );
 
       // Na disputa o servidor pode ter dado OUTRA acomodação igual: o
       // comprovante diz a que de fato coube (`quartoId` da resposta).
@@ -178,6 +200,12 @@ export function CheckoutModal({
       });
       onReservado();
     } catch (e: any) {
+      const filas = tipo === 'RESERVA' ? lotesDaFilaNoErro(e) : null;
+      if (filas) {
+        // Não é erro: é uma escolha. A caixa âmbar pergunta, no lugar do botão.
+        setNaFila(filas);
+        return;
+      }
       const msg = e?.response?.status === 429
         ? 'Muitas tentativas em pouco tempo. Aguarde um instante e tente novamente.'
         : e?.response?.data?.message ?? 'Não foi possível concluir. Tente novamente.';
@@ -213,6 +241,7 @@ export function CheckoutModal({
         {sucesso ? (
           <SucessoView
             info={sucesso}
+            recado={recado}
             previa={previa}
             onBaixarPdf={() => {
               gerarComprovantePdf(sucesso).catch(() => toast.error('Não foi possível gerar o comprovante.'));
@@ -254,6 +283,12 @@ export function CheckoutModal({
                     <LinhaDasCamas d={opcao} />
                     {opcao.detalhe && <p className="text-xs italic">{opcao.detalhe}</p>}
                   </>
+                )}
+                {tipo === 'SORTEIO' && variosSorteios && (
+                  <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    Dá para se inscrever no sorteio de mais de um lote. Se for sorteado(a) em um, sai das outras filas.
+                  </p>
                 )}
               </div>
 
@@ -355,10 +390,39 @@ export function CheckoutModal({
                 {errors.consentimentoLgpd && <p className="text-xs text-red-600">{errors.consentimentoLgpd.message}</p>}
               </div>
 
-              <Button type="submit" className="w-full" disabled={enviando}>
-                {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                {tipo === 'SORTEIO' ? 'Confirmar inscrição no sorteio' : 'Confirmar reserva'}
-              </Button>
+              {naFila ? (
+                <div role="alert" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="flex items-start gap-2">
+                    <Ticket className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      Você está na fila do <strong>sorteio {lotesPorExtenso(naFila)}</strong>. Se reservar esta vaga agora, ela é sua
+                      e você sai {naFila.length === 1 ? 'dessa fila' : 'dessas filas'}.
+                    </span>
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <Button
+                      type="button"
+                      disabled={enviando}
+                      onClick={() => {
+                        sairDasFilas.current = true;
+                        setNaFila(null);
+                        void handleSubmit(onSubmit)();
+                      }}
+                    >
+                      {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                      Reservar e sair da fila
+                    </Button>
+                    <Button type="button" variant="outline" disabled={enviando} onClick={onClose}>
+                      Continuar no sorteio
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button type="submit" className="w-full" disabled={enviando}>
+                  {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                  {tipo === 'SORTEIO' ? 'Confirmar inscrição no sorteio' : 'Confirmar reserva'}
+                </Button>
+              )}
             </form>
           </>
         )}
@@ -448,9 +512,11 @@ function PerguntaDoCheckout({ p, control, register, erro }: {
 // ---------------------------------------------------------------------------
 
 function SucessoView({
-  info, previa, onBaixarPdf, onCompartilhar, onFechar,
+  info, recado, previa, onBaixarPdf, onCompartilhar, onFechar,
 }: {
   info: ComprovanteInfo;
+  /** "Você saiu da fila do sorteio do Lote 1." / "Você também concorre no Lote 5." */
+  recado?: string | null;
   previa: boolean;
   onBaixarPdf: () => void;
   onCompartilhar: () => void;
@@ -473,6 +539,11 @@ function SucessoView({
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto bg-muted/40 p-4">
+        {recado && (
+          <p className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <Ticket className="mt-0.5 h-3.5 w-3.5 shrink-0" /> <span>{recado}</span>
+          </p>
+        )}
         <p className="text-center text-xs text-muted-foreground">Este é o seu comprovante. Baixe e apresente na chegada.</p>
         <ComprovanteEmTela plano={plano} />
       </div>

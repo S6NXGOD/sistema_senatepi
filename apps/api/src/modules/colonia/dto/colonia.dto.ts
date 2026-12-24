@@ -72,6 +72,12 @@ export class CreateReservaDiretaDto extends CheckoutDto {
   @IsString() @IsNotEmpty() slug: string;
   @ApiProperty() @IsString() loteId: string;
   @ApiProperty() @IsString() quartoId: string;
+  /**
+   * A pessoa está na fila de um sorteio e, avisada, quer a vaga direta assim
+   * mesmo (sai da fila). Só vai na segunda tentativa, depois do 409
+   * EM_FILA_DE_SORTEIO — o servidor anterior nunca o recebe (24/12/2026).
+   */
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() sairDasFilas?: boolean;
 }
 
 export class EntrarSorteioDto extends CheckoutDto {

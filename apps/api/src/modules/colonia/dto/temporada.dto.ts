@@ -43,6 +43,14 @@ export class PeriodoDto {
   @ApiProperty({ example: '2027-01-10T12:00:00-03:00' })
   @IsISO8601({}, { message: 'Há um lote com data de check-out inválida.' })
   dataFim: string;
+
+  /**
+   * Lote só de sorteio — "no fim de semana a modalidade é sorteio"
+   * (24/12/2026). Ausente = fica como está; num lote novo, o lote de sempre.
+   */
+  @ApiPropertyOptional({ description: 'Lote só de sorteio: toda acomodação dele é sorteada.' })
+  @IsOptional() @IsBoolean()
+  sorteio?: boolean;
 }
 
 export class UnidadeDto {

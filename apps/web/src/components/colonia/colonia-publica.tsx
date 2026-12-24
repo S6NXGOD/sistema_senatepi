@@ -15,8 +15,8 @@ import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  getDisponibilidade, getPrevia, partesData, SECRETARIA, AVISO_NOSHOW_24H,
-  ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
+  getDisponibilidade, getPrevia, lotesComSorteio, lotesPorExtenso, partesData, SECRETARIA, AVISO_NOSHOW_24H,
+  vagaDoSorteioDe, ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
 } from '@/lib/colonia';
 import {
   acomodacaoDe, contar, noitesEntre, opcoesDeAcomodacao, palavrasDaTemporada, rotuloNoites, tituloDoSorteio,
@@ -37,19 +37,9 @@ export function opcoesDoLote(quartos: QuartoDisp[], temporada: ApresentacaoTempo
   return opcoesDeAcomodacao(quartos, (q) => acomodacaoDe(q, temporada));
 }
 
-/**
- * Como o comprovante diz a vaga de quem entra na fila: "Quarto 6
- * (Ventilador)" quando é uma só; "um dos 2 chalés do sorteio" quando são várias.
- */
-export function vagaDoSorteioDe(data: Disponibilidade | undefined): string | null {
-  const temporada = data?.temporada;
-  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos), (q) => acomodacaoDe(q, temporada));
-  if (!tituloDoSorteio(vagas)) return null;
-  if (vagas.length === 1)
-    return `${vagas[0].nome}${vagas[0].comodidades.length ? ` (${vagas[0].comodidades.slice(0, 2).join(', ')})` : ''}`;
-  const p = palavrasDaTemporada(vagas.map((v) => v.tipo));
-  return `${p.um} d${p.os} ${contar(vagas.length, p)} do sorteio`;
-}
+// Puras, na biblioteca (o teste não carrega a página): a vaga do sorteio e
+// em quantos lotes há sorteio. Reexportadas para quem já as importava daqui.
+export { lotesComSorteio, vagaDoSorteioDe };
 
 /** O que o filiado tocou num lote: a opção a reservar (ou a fila do sorteio). */
 export interface Escolha {
@@ -257,7 +247,8 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
           slug={data.temporada.slug}
           campanha={data.temporada.nome}
           temporada={data.temporada}
-          vagaDoSorteio={vagaDoSorteioDe(data)}
+          vagaDoSorteio={vagaDoSorteioDe(data, checkout.lote.id)}
+          variosSorteios={lotesComSorteio(data) > 1}
           lote={checkout.lote}
           tipo={checkout.tipo}
           quarto={checkout.quarto}
@@ -301,13 +292,18 @@ export function VitrineDaColonia({ data, onEscolher, onVoltar, semDatas = false 
   semDatas?: boolean;
 }) {
   const temporada = data.temporada;
-  // A lista de acomodações é a mesma em todos os lotes: a do primeiro descreve a temporada.
-  const opcoes = opcoesDoLote(data.lotes[0]?.quartos ?? [], temporada);
+  // A lista de acomodações é a mesma em todos os lotes: a de um lote de
+  // SEMPRE descreve a temporada (no lote só de sorteio todas são sorteadas, e
+  // a página diria "por sorteio" de todas). Só há lotes de sorteio? Ele mesmo.
+  const descreve = data.lotes.find((l) => !l.lote.sorteio) ?? data.lotes[0];
+  const opcoes = opcoesDoLote(descreve?.quartos ?? [], temporada);
   // "seu chalé" quando todas são chalés; "sua acomodação" quando os tipos se misturam.
   const palavras = palavrasDaTemporada(opcoes.map((o) => o.tipo));
-  // As vagas de sorteio da temporada (julho: o quarto 6). Nenhuma → sem sorteio na página.
-  const vagas = vagasDeSorteio(data.lotes.flatMap((l) => l.quartos), (q) => acomodacaoDe(q, temporada));
-  const tituloSorteio = tituloDoSorteio(vagas);
+  // Os lotes só de sorteio (o fim de semana) e as vagas de sorteio dos outros
+  // (julho: o quarto 6). Nenhum dos dois → sem sorteio na página.
+  const lotesDeSorteio = data.lotes.filter((l) => l.lote.sorteio).map((l) => l.lote.numero);
+  const vagas = vagasDeSorteio(data.lotes.filter((l) => !l.lote.sorteio).flatMap((l) => l.quartos), (q) => acomodacaoDe(q, temporada));
+  const tituloSorteio = lotesDeSorteio.length ? `Sorteio ${lotesPorExtenso(lotesDeSorteio)}` : tituloDoSorteio(vagas);
 
   return (
     <>
@@ -364,7 +360,9 @@ export function VitrineDaColonia({ data, onEscolher, onVoltar, semDatas = false 
       )}
 
       {/* Sorteio — float fechável no rodapé (some após a data; só se a temporada tem sorteio) */}
-      {tituloSorteio && <SorteioFloat titulo={tituloSorteio} dataSorteio={temporada.dataSorteio} />}
+      {tituloSorteio && (
+        <SorteioFloat titulo={tituloSorteio} dataSorteio={temporada.dataSorteio} porLote={lotesDeSorteio.length > 0} />
+      )}
     </>
   );
 }
@@ -381,15 +379,18 @@ function LoteCard({ l, temporada, onEscolher }: {
   const ini = partesData(l.lote.dataInicio);
   const fim = partesData(l.lote.dataFim);
   const vagasDiretas = l.quartos.filter((q) => q.disponivel).length;
+  // Lote só de sorteio (24/12/2026): não há reserva direta para esgotar.
+  const soSorteio = !!l.lote.sorteio;
+  const livresNoSorteio = l.sorteioLivres ?? l.quartos.filter((q) => q.modoReserva === 'SORTEIO_OU_MANUAL').length;
   // Um botão por opção que se reserva direto. Opção só de sorteio não tem
   // botão — o sorteio tem o dele. "Esgotado" é só para o que acabou.
   const opcoes = opcoesDoLote(l.quartos, temporada).filter((o) => o.unidades.some((q) => q.modoReserva === 'RESERVA_DIRETA'));
   const noites = noitesEntre(l.lote.dataInicio, l.lote.dataFim);
 
   return (
-    <Card className="flex flex-col overflow-hidden">
+    <Card className={`flex flex-col overflow-hidden ${soSorteio ? 'border-amber-300 dark:border-amber-900/60' : ''}`}>
       {/* Faixa: número do lote + status */}
-      <div className="flex items-center justify-between border-b bg-muted/40 px-4 py-2.5">
+      <div className={`flex items-center justify-between border-b px-4 py-2.5 ${soSorteio ? 'bg-amber-50 dark:bg-amber-950/30' : 'bg-muted/40'}`}>
         <span className="text-sm font-bold uppercase tracking-wide text-muted-foreground">Lote {l.lote.numero}</span>
         <StatusBadge l={l} />
       </div>
@@ -407,7 +408,11 @@ function LoteCard({ l, temporada, onEscolher }: {
       {/* Vagas disponíveis */}
       <div className="px-4 pb-1 text-center text-xs font-semibold">
         {l.esgotado ? (
-          <span className="text-muted-foreground">Sem vagas disponíveis</span>
+          <span className="text-muted-foreground">{soSorteio ? 'Vagas do sorteio preenchidas' : 'Sem vagas disponíveis'}</span>
+        ) : soSorteio ? (
+          <span className="text-amber-700 dark:text-amber-400">
+            {livresNoSorteio} {livresNoSorteio === 1 ? 'vaga' : 'vagas'} por sorteio
+          </span>
         ) : vagasDiretas > 0 ? (
           <span className="text-brand-800 dark:text-brand-400">
             {vagasDiretas} {vagasDiretas === 1 ? 'vaga disponível' : 'vagas disponíveis'}
@@ -450,6 +455,11 @@ function LoteCard({ l, temporada, onEscolher }: {
                 className="bg-amber-500 text-white shadow hover:bg-amber-600"
                 onClick={() => onEscolher('SORTEIO')}
               />
+            )}
+            {soSorteio && l.sorteioHabilitado && (
+              <p className="text-center text-[11px] leading-snug text-muted-foreground">
+                Este lote não tem reserva direta: concorre quem se inscrever.
+              </p>
             )}
           </>
         )}
@@ -501,6 +511,12 @@ function LinhaEsgotada({ Icon, texto }: { Icon: any; texto: string }) {
 
 function StatusBadge({ l }: { l: LoteDisp }) {
   if (l.esgotado) return <Badge className="bg-muted text-muted-foreground">Esgotado</Badge>;
+  if (l.lote.sorteio)
+    return (
+      <Badge className="gap-1 bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+        <Ticket className="h-3 w-3" /> Por sorteio
+      </Badge>
+    );
   if (l.sorteioHabilitado)
     return <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">Sorteio aberto</Badge>;
   return <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">Disponível</Badge>;
@@ -636,7 +652,12 @@ function LocalizacaoCard({ local }: { local?: LocalTemporada }) {
 
 const INSTAGRAM_URL = 'https://instagram.com/senatepienfermagem';
 
-function SorteioFloat({ titulo, dataSorteio }: { titulo: string; dataSorteio?: string | null }) {
+function SorteioFloat({ titulo, dataSorteio, porLote }: {
+  titulo: string;
+  dataSorteio?: string | null;
+  /** Há lotes só de sorteio (o fim de semana): o texto explica a inscrição, não o "esgotou". */
+  porLote?: boolean;
+}) {
   const [aberto, setAberto] = useState(true);
 
   // Após a data anunciada, o sorteio já aconteceu → não exibir mais o aviso.
@@ -692,10 +713,17 @@ function SorteioFloat({ titulo, dataSorteio }: { titulo: string; dataSorteio?: s
                 </a>.
               </p>
             )}
-            <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
-              Vagas diretas esgotadas? <strong>Entre na fila</strong> do sorteio. Quem for sorteado é
-              contatado pela equipe — se não confirmar, o próximo suplente assume.
-            </p>
+            {porLote ? (
+              <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
+                Nesses lotes não há reserva direta: <strong>inscreva-se</strong> e concorra. Dá para se inscrever em
+                mais de um sorteio — quem é sorteado em um sai das outras filas.
+              </p>
+            ) : (
+              <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
+                Vagas diretas esgotadas? <strong>Entre na fila</strong> do sorteio. Quem for sorteado é
+                contatado pela equipe — se não confirmar, o próximo suplente assume.
+              </p>
+            )}
           </div>
         </div>
       </div>

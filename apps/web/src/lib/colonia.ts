@@ -1,7 +1,10 @@
 import { api } from './api';
 import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
-import { FUSO_COLONIA, acomodacaoDe, type DescricaoDaUnidade, type PeriodoConfig, type UnidadeConfig } from './colonia-temporada';
+import {
+  FUSO_COLONIA, acomodacaoDe, contar, palavrasDaTemporada, tituloDoSorteio, vagasDeSorteio,
+  type DescricaoDaUnidade, type PeriodoConfig, type UnidadeConfig,
+} from './colonia-temporada';
 import type { FormularioDaTemporada, RespostaGravada } from './colonia-formulario';
 
 export type Climatizacao = 'AR_CONDICIONADO' | 'VENTILADOR';
@@ -21,8 +24,20 @@ export interface QuartoDisp extends Partial<DescricaoDaUnidade> {
   disponivel: boolean;
 }
 
+/**
+ * O lote como as telas o leem. `sorteio`: lote só de sorteio — "no fim de
+ * semana a modalidade é sorteio" (24/12/2026); ausente na API anterior.
+ */
+export interface LoteInfo {
+  id: string;
+  numero: number;
+  dataInicio: string;
+  dataFim: string;
+  sorteio?: boolean;
+}
+
 export interface LoteDisp {
-  lote: { id: string; numero: number; dataInicio: string; dataFim: string };
+  lote: LoteInfo;
   quartos: QuartoDisp[];
   arDisponivel: boolean;
   ventiladorDiretoDisponivel: boolean;
@@ -69,6 +84,30 @@ export interface ApresentacaoTemporada {
 export interface Disponibilidade {
   temporada: ApresentacaoTemporada;
   lotes: LoteDisp[];
+}
+
+/**
+ * Como o comprovante diz a vaga de quem entra na fila: "Quarto 6
+ * (Ventilador)" quando é uma só; "um dos 2 chalés do sorteio" quando são várias.
+ * No lote só de sorteio (24/12/2026), as acomodações DELE: "um dos 4 chalés do
+ * Lote 1". Sem lote, só as vagas de sorteio dos lotes de sempre (julho: o quarto 6).
+ */
+export function vagaDoSorteioDe(data: Disponibilidade | undefined, loteId?: string): string | null {
+  const temporada = data?.temporada;
+  const doLote = loteId ? data?.lotes.find((l) => l.lote.id === loteId) : undefined;
+  const loteDeSorteio = doLote?.lote.sorteio ? doLote : undefined;
+  const quartos = loteDeSorteio ? loteDeSorteio.quartos : (data?.lotes ?? []).filter((l) => !l.lote.sorteio).flatMap((l) => l.quartos);
+  const vagas = vagasDeSorteio(quartos, (q) => acomodacaoDe(q, temporada));
+  if (!tituloDoSorteio(vagas)) return null;
+  if (vagas.length === 1)
+    return `${vagas[0].nome}${vagas[0].comodidades.length ? ` (${vagas[0].comodidades.slice(0, 2).join(', ')})` : ''}`;
+  const p = palavrasDaTemporada(vagas.map((v) => v.tipo));
+  return `${p.um} d${p.os} ${contar(vagas.length, p)} ${loteDeSorteio ? `do Lote ${loteDeSorteio.lote.numero}` : 'do sorteio'}`;
+}
+
+/** Em quantos lotes há sorteio — com mais de um, a pessoa pode concorrer em vários. */
+export function lotesComSorteio(data: Disponibilidade | undefined): number {
+  return (data?.lotes ?? []).filter((l) => l.quartos.some((q) => q.modoReserva === 'SORTEIO_OU_MANUAL')).length;
 }
 
 /**
@@ -152,12 +191,39 @@ export async function getDisponibilidade(slug?: string): Promise<Disponibilidade
   return (await api.get('/colonia/disponibilidade', { params: slug ? { slug } : undefined })).data;
 }
 
-export async function postReservaDireta(payload: CheckoutPayload & { slug: string; loteId: string; quartoId: string }) {
+/**
+ * `sairDasFilas` só vai na SEGUNDA tentativa, depois do 409
+ * EM_FILA_DE_SORTEIO e do "sim" da pessoa — a API anterior nunca o recebe.
+ * A resposta diz de quais filas ela saiu (`saiuDasFilas`, números de lote).
+ */
+export async function postReservaDireta(
+  payload: CheckoutPayload & { slug: string; loteId: string; quartoId: string; sairDasFilas?: boolean },
+) {
   return (await api.post('/colonia/reservas', payload)).data;
 }
 
+/** A resposta diz em que outras filas ela também concorre (`outrasFilas`, números de lote). */
 export async function postSorteio(payload: CheckoutPayload & { slug: string; loteId: string }) {
   return (await api.post('/colonia/sorteio/inscricao', payload)).data;
+}
+
+/**
+ * A reserva direta de quem espera um sorteio: o servidor responde 409 com
+ * `codigo: 'EM_FILA_DE_SORTEIO'` e os lotes das filas. Devolve os lotes, ou
+ * null se o erro for outro.
+ */
+export function lotesDaFilaNoErro(e: unknown): number[] | null {
+  const dados = (e as { response?: { status?: number; data?: { codigo?: unknown; lotes?: unknown } } })?.response;
+  if (dados?.status !== 409 || dados.data?.codigo !== 'EM_FILA_DE_SORTEIO') return null;
+  const lotes = Array.isArray(dados.data.lotes) ? dados.data.lotes.filter((n): n is number => typeof n === 'number') : [];
+  return lotes;
+}
+
+/** [1] → "do Lote 1"; [1, 5] → "dos Lotes 1 e 5". */
+export function lotesPorExtenso(lotes: readonly number[]): string {
+  if (lotes.length === 0) return '';
+  if (lotes.length === 1) return `do Lote ${lotes[0]}`;
+  return `dos Lotes ${lotes.slice(0, -1).join(', ')} e ${lotes[lotes.length - 1]}`;
 }
 
 // ---- Busca no cadastro legado de Filiados (autocomplete administrativo) ----
@@ -243,7 +309,8 @@ export interface ConfiguracaoTemporada {
     avisos?: string | null;
     formulario?: FormularioDaTemporada;
   };
-  periodos: (Required<Pick<PeriodoConfig, 'id' | 'dataInicio' | 'dataFim'>> & { numero: number; travado: boolean })[];
+  /** `sorteio`: lote só de sorteio (desde 24/12/2026; ausente na API anterior). */
+  periodos: (Required<Pick<PeriodoConfig, 'id' | 'dataInicio' | 'dataFim'>> & { numero: number; travado: boolean; sorteio?: boolean })[];
   /** Desde 24/12/2026 com o que cada uma é; a API anterior manda só o ar/ventilador. */
   unidades: ({ numero: number; climatizacao?: Climatizacao; modoReserva: ModoReserva; travada: boolean } & Partial<DescricaoDaUnidade>)[];
   totais: { reservas: number; inscricoes: number; filaDoSorteio: number };
@@ -267,7 +334,11 @@ export interface TemporadaPayload {
   avisos?: string | null;
   /** O formulário da reserva; null = volta ao padrão; ausente = fica como está (mesma razão). */
   formulario?: FormularioDaTemporada | null;
-  periodos: { id?: string; dataInicio: string; dataFim: string }[];
+  /**
+   * `sorteio` só vai quando é verdade ou quando precisa desfazer um que era —
+   * ausente = fica como está (a API anterior recusa campo que não conhece).
+   */
+  periodos: { id?: string; dataInicio: string; dataFim: string; sorteio?: boolean }[];
   unidades: (Pick<UnidadeConfig, 'numero' | 'nome' | 'tipo' | 'comodidades' | 'capacidade' | 'modoReserva'> & {
     camas: string | null;
     /** Só vai preenchido: ausente = sem detalhe (a API anterior não conhece o campo). */
@@ -379,12 +450,25 @@ export interface Suplente {
   sincronizadoEm: string | null;
 }
 
+/** Saiu desta fila ao ganhar vaga em outro lote (desde 24/12/2026). */
+export interface SaidaDaFila {
+  id: string;
+  nomeCompleto: string;
+  cpf: string;
+  /** "Sorteado(a) no Lote 1". */
+  motivo: string | null;
+  /** A posição de suplente que tinha, se já tinha passado pelo sorteio. */
+  posicao: number | null;
+}
+
 export interface LotePainel {
-  lote: { id: string; numero: number; dataInicio: string; dataFim: string };
+  lote: LoteInfo;
   quartos: (QuartoDisp & { ocupado: boolean })[];
   ocupacao: Ocupante[];
   inscritos: InscritoSorteio[];
   suplentes: Suplente[];
+  /** Ausente na API anterior. */
+  saidas?: SaidaDaFila[];
   sorteioHabilitado: boolean;
   esgotado: boolean;
   sorteioTotal?: number;
@@ -415,6 +499,8 @@ export interface ResultadoSorteio {
   /** Todos os contemplados, um por vaga de sorteio livre (desde 23/12/2026). */
   vencedores?: Contemplado[];
   suplentes: { posicao: number; nomeCompleto: string; cpf: string; coren: string | null; formacao: FormacaoColonia }[];
+  /** Contemplados que estavam em outras filas e saíram delas (desde 24/12/2026). */
+  saidas?: { nomeCompleto: string; cpf: string; lotes: number[] }[];
 }
 
 export async function getPainelAdmin(temporadaId?: string): Promise<PainelAdmin> {

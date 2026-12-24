@@ -306,6 +306,20 @@ export interface PeriodoPedido {
   id?: string;
   dataInicio: Date;
   dataFim: Date;
+  /**
+   * Lote só de sorteio — o fim de semana (24/12/2026). Ausente = fica como
+   * está (a tela anterior, na janela de troca, não sabe dele); num lote novo,
+   * ausente é o lote de sempre.
+   */
+  sorteio?: boolean;
+}
+
+/**
+ * O jeito de reservar de uma acomodação NUM lote: no lote só de sorteio,
+ * todas são sorteadas; nos outros, cada uma tem o seu.
+ */
+export function modoNoLote(loteSoSorteio: boolean, modoDaUnidade: ModoReserva): ModoReserva {
+  return loteSoSorteio ? 'SORTEIO_OU_MANUAL' : modoDaUnidade;
 }
 
 export interface UnidadePedida {
@@ -390,6 +404,8 @@ export interface LoteAtual {
   dataFim: Date;
   /** Reservas (QUALQUER status) + inscrições no sorteio deste lote. */
   historico: number;
+  /** Lote só de sorteio. Ausente = o lote de sempre. */
+  sorteio?: boolean;
 }
 
 export interface UnidadeAtual {
@@ -411,8 +427,10 @@ export interface EstruturaAtual {
 
 export interface PlanoDeEstrutura {
   lotesRemover: string[];
-  lotesAtualizar: { id: string; dataInicio: Date; dataFim: Date }[];
-  lotesCriar: { dataInicio: Date; dataFim: Date }[];
+  lotesAtualizar: { id: string; dataInicio: Date; dataFim: Date; sorteio: boolean }[];
+  lotesCriar: { dataInicio: Date; dataFim: Date; sorteio: boolean }[];
+  /** Lotes que mudaram de jeito (direto ⇄ só sorteio): as acomodações deles se refazem. */
+  lotesRemodelar: string[];
   unidadesRemover: number[];
   unidadesAtualizar: UnidadePedida[];
   /** Criadas em TODOS os lotes (os que ficam e os novos). */
@@ -460,22 +478,40 @@ export function planejarEstrutura(
 
   const lotesAtualizar: PlanoDeEstrutura['lotesAtualizar'] = [];
   const lotesCriar: PlanoDeEstrutura['lotesCriar'] = [];
+  const lotesRemodelar: string[] = [];
   for (const p of pedido.periodos) {
     if (!p.id) {
-      lotesCriar.push({ dataInicio: p.dataInicio, dataFim: p.dataFim });
+      lotesCriar.push({ dataInicio: p.dataInicio, dataFim: p.dataFim, sorteio: p.sorteio === true });
       continue;
     }
     const l = lotesPorId.get(p.id)!;
-    const mudou =
+    const eraSorteio = l.sorteio === true;
+    const sorteio = p.sorteio ?? eraSorteio;
+    const mudouData =
       l.dataInicio.getTime() !== p.dataInicio.getTime() || l.dataFim.getTime() !== p.dataFim.getTime();
-    if (!mudou) continue;
-    if (l.historico > 0) erros.push(`${rotuloLote(l)} já tem reservas registradas: as datas dele ficam como estão.`);
-    else lotesAtualizar.push({ id: l.id, dataInicio: p.dataInicio, dataFim: p.dataFim });
+    const mudouJeito = sorteio !== eraSorteio;
+    if (!mudouData && !mudouJeito) continue;
+    if (l.historico > 0) {
+      // Quem reservou direto num lote não vira sorteio por baixo dele, e a
+      // fila de um lote de sorteio não é descartada por uma troca na tela.
+      if (mudouData) erros.push(`${rotuloLote(l)} já tem reservas registradas: as datas dele ficam como estão.`);
+      if (mudouJeito)
+        erros.push(
+          `${rotuloLote(l)} já tem ${eraSorteio ? 'inscritos no sorteio' : 'reservas registradas'}: continua ${eraSorteio ? 'só de sorteio' : 'com reserva direta'}.`,
+        );
+      continue;
+    }
+    lotesAtualizar.push({ id: l.id, dataInicio: p.dataInicio, dataFim: p.dataFim, sorteio });
+    if (mudouJeito) lotesRemodelar.push(l.id);
   }
 
   const atuaisPorNumero = new Map(atual.unidades.map((u) => [u.numero, u]));
   const pedidasPorNumero = new Map(pedido.unidades.map((u) => [u.numero, u]));
   const ehSorteio = (u: { modoReserva: string }) => u.modoReserva === 'SORTEIO_OU_MANUAL';
+
+  // Num lote só de sorteio TODA acomodação é vaga do sorteio: quem já se
+  // inscreveu contou com elas, então nenhuma sai da temporada.
+  const loteDeSorteioUsado = atual.lotes.find((l) => l.sorteio && l.historico > 0);
 
   const unidadesRemover: number[] = [];
   const unidadesAtualizar: UnidadePedida[] = [];
@@ -488,6 +524,8 @@ export function planejarEstrutura(
       if (u.historico > 0) erros.push(`${nome} já tem reservas registradas e não pode sair da temporada.`);
       else if (ehSorteio(u) && atual.filaDoSorteio > 0)
         erros.push(`${nome} é de sorteio e há gente na fila do sorteio: fica na temporada.`);
+      else if (loteDeSorteioUsado)
+        erros.push(`${nome} é uma das vagas do lote ${loteDeSorteioUsado.numero}, que é só de sorteio e já tem gente nele: fica na temporada.`);
       else unidadesRemover.push(u.numero);
       continue;
     }
@@ -567,7 +605,9 @@ export function planejarEstrutura(
   }
 
   return {
-    plano: { lotesRemover, lotesAtualizar, lotesCriar, unidadesRemover, unidadesAtualizar, unidadesCriar, numeracao },
+    plano: {
+      lotesRemover, lotesAtualizar, lotesCriar, lotesRemodelar, unidadesRemover, unidadesAtualizar, unidadesCriar, numeracao,
+    },
     erros: [],
   };
 }

@@ -11,7 +11,7 @@ import {
   FONTE_DA_PREVIA, comprovanteDeExemplo, ehMensagemDaPrevia,
   type AbaDaPrevia, type MensagemDaPrevia, type RascunhoDaPrevia,
 } from '@/lib/colonia-previa';
-import { CabecalhoDaColonia, VitrineDaColonia, opcoesDoLote, vagaDoSorteioDe, type Escolha } from './colonia-publica';
+import { CabecalhoDaColonia, VitrineDaColonia, lotesComSorteio, opcoesDoLote, vagaDoSorteioDe, type Escolha } from './colonia-publica';
 import { CheckoutModal } from './checkout-modal';
 import { ComprovanteEmTela } from './comprovante-em-tela';
 import { Segmentado } from './campos-temporada';
@@ -92,7 +92,8 @@ export function PaginaDaPrevia() {
           slug={data.temporada.slug}
           campanha={data.temporada.nome || 'Nova temporada'}
           temporada={data.temporada}
-          vagaDoSorteio={vagaDoSorteioDe(data)}
+          vagaDoSorteio={vagaDoSorteioDe(data, aberta.lote.id)}
+          variosSorteios={lotesComSorteio(data) > 1}
           lote={aberta.lote}
           tipo={aberta.tipo}
           quarto={aberta.quarto}
@@ -109,9 +110,14 @@ export function PaginaDaPrevia() {
   );
 }
 
-/** A primeira opção de reserva direta do primeiro lote — ou a fila do sorteio, se só houver sorteio. */
+/**
+ * A primeira opção de reserva direta do primeiro lote que a tem — ou a fila
+ * do sorteio, se só houver sorteio. (O 1º lote pode ser só de sorteio: o de
+ * sexta-feira, em janeiro de 2027.)
+ */
 function escolhaPadrao(data: Disponibilidade): Escolha | null {
-  const l = data.lotes[0];
+  const direto = data.lotes.find((x) => x.quartos.some((q) => q.modoReserva === 'RESERVA_DIRETA'));
+  const l = direto ?? data.lotes[0];
   if (!l || l.quartos.length === 0) return null;
   const opcao = opcoesDoLote(l.quartos, data.temporada).find((o) => o.unidades.some((q) => q.modoReserva === 'RESERVA_DIRETA'));
   const quarto = opcao?.unidades.find((q) => q.modoReserva === 'RESERVA_DIRETA');
@@ -121,8 +127,10 @@ function escolhaPadrao(data: Disponibilidade): Escolha | null {
 }
 
 function ComprovanteDaPrevia({ data, semDatas }: { data: Disponibilidade; semDatas: boolean }) {
-  const vaga = vagaDoSorteioDe(data);
-  const soSorteio = !data.lotes[0]?.quartos.some((q) => q.modoReserva === 'RESERVA_DIRETA');
+  // A inscrição de exemplo é a do primeiro lote que tem sorteio.
+  const loteDoSorteio = data.lotes.find((l) => l.quartos.some((q) => q.modoReserva === 'SORTEIO_OU_MANUAL'));
+  const vaga = vagaDoSorteioDe(data, loteDoSorteio?.lote.id);
+  const soSorteio = !data.lotes.some((l) => l.quartos.some((q) => q.modoReserva === 'RESERVA_DIRETA'));
   const [escolhido, setEscolhido] = useState<'RESERVA' | 'SORTEIO'>('RESERVA');
   const tipo = soSorteio ? 'SORTEIO' : vaga ? escolhido : 'RESERVA';
   const info = useMemo(() => comprovanteDeExemplo(data, tipo, vaga), [data, tipo, vaga]);

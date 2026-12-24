@@ -16,7 +16,7 @@ import type { TemporadaPayload } from '@/lib/colonia';
 import {
   PeriodoConfig, UnidadeConfig,
   agruparEmCartoes, fraseDosLotes, nomeRepetido, nomeSugeridoDosLotes, padraoDosLotes, palavrasDaTemporada,
-  problemasDosPeriodos, rotuloDoPeriodo, slugDoNome, slugValido, unidadesParaSalvar,
+  periodosParaSalvar, problemasDosPeriodos, rotuloDoPeriodo, slugDoNome, slugValido, unidadesParaSalvar,
 } from '@/lib/colonia-temporada';
 import {
   ehFormularioPadrao, formularioParaSalvar, problemasDoFormulario, type FormularioDaTemporada,
@@ -251,7 +251,8 @@ export function FormTemporada({
         estruturaUnidade: texto(inicial.estruturaUnidade),
         ...(mandarAvisos ? { avisos: avisosNovos } : {}),
         ...(mandarFormulario ? { formulario: formularioNovo } : {}),
-        periodos: periodos.map((p) => ({ ...(p.id ? { id: p.id } : {}), dataInicio: p.dataInicio, dataFim: p.dataFim })),
+        // `sorteio` só quando é sorteio ou deixou de ser: ausente = fica como está.
+        periodos: periodosParaSalvar(periodos, inicial.periodos),
         unidades: unidadesParaSalvar(unidades).map((u) => {
           const detalhe = (u.detalhe ?? '').replace(/\s+/g, ' ').trim();
           return {

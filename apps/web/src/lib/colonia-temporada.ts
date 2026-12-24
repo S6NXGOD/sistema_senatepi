@@ -72,6 +72,31 @@ export interface PeriodoConfig {
   dataInicio: string; // ISO
   dataFim: string; // ISO
   travado?: boolean;
+  /**
+   * Lote só de sorteio — "quem quiser ir entre segunda e sexta pode ir
+   * preenchendo no formulário direto, mas pra ir no fim de semana a
+   * modalidade é sorteio" (24/12/2026). A diretoria marca lote a lote.
+   */
+  sorteio?: boolean;
+}
+
+/**
+ * Os lotes como vão ao servidor. `sorteio` só vai quando é verdade ou quando
+ * desfaz um lote que era de sorteio: ausente = fica como está — e a API
+ * anterior (na janela de troca do deploy) recusa campo que não conhece, então
+ * quem nunca marcou sorteio salva como sempre salvou.
+ */
+export function periodosParaSalvar(
+  periodos: readonly PeriodoConfig[],
+  iniciais: readonly PeriodoConfig[],
+): { id?: string; dataInicio: string; dataFim: string; sorteio?: boolean }[] {
+  const eraSorteio = new Set(iniciais.filter((p) => p.sorteio && p.id).map((p) => p.id!));
+  return periodos.map((p) => ({
+    ...(p.id ? { id: p.id } : {}),
+    dataInicio: p.dataInicio,
+    dataFim: p.dataFim,
+    ...(p.sorteio || (p.id && eraSorteio.has(p.id)) ? { sorteio: !!p.sorteio } : {}),
+  }));
 }
 
 /**

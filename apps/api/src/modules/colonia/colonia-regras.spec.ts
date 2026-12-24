@@ -25,6 +25,7 @@ import {
   errosDosPeriodos,
   estadoDoLote,
   limparComodidades,
+  modoNoLote,
   momentoCurto,
   outraDaMesmaOpcao,
   planejarEstrutura,
@@ -335,6 +336,107 @@ describe('planejarEstrutura — acrescentar sempre, nunca perder o que tem reser
       unidades: JULHO,
     });
     expect(r.erros[0]).toContain('não pertence a esta temporada');
+  });
+});
+
+describe('lote só de sorteio — "de segunda a sexta é direto, no fim de semana é sorteio" (24/12/2026)', () => {
+  // Janeiro de 2027 como a diretoria descreveu: o 1º lote entra na sexta
+  // (22/01) — sorteio; o de domingo também; os do meio da semana, diretos.
+  const CHALES: UnidadePedida[] = [1, 2, 3, 4].map((n) => ({ numero: n, climatizacao: 'AR_CONDICIONADO', modoReserva: 'RESERVA_DIRETA' }));
+  const sex = { dataInicio: d('2027-01-22T14:00:00-03:00'), dataFim: d('2027-01-24T12:00:00-03:00') };
+  const dom = { dataInicio: d('2027-01-24T14:00:00-03:00'), dataFim: d('2027-01-26T12:00:00-03:00') };
+  const ter = { dataInicio: d('2027-01-26T14:00:00-03:00'), dataFim: d('2027-01-28T12:00:00-03:00') };
+
+  it('no lote de sorteio toda acomodação é sorteada; nos outros, cada uma tem o seu jeito', () => {
+    expect(modoNoLote(true, 'RESERVA_DIRETA')).toBe('SORTEIO_OU_MANUAL');
+    expect(modoNoLote(true, 'SORTEIO_OU_MANUAL')).toBe('SORTEIO_OU_MANUAL');
+    expect(modoNoLote(false, 'RESERVA_DIRETA')).toBe('RESERVA_DIRETA');
+    expect(modoNoLote(false, 'SORTEIO_OU_MANUAL')).toBe('SORTEIO_OU_MANUAL');
+  });
+
+  it('o lote de sorteio abre a fila desde o primeiro minuto (não há direta para esgotar)', () => {
+    const quartos = CHALES.map((u) => ({ id: `q${u.numero}`, modoReserva: modoNoLote(true, u.modoReserva) }));
+    expect(estadoDoLote(quartos, new Set())).toMatchObject({
+      diretasTotal: 0, sorteioTotal: 4, sorteioLivres: 4, sorteioHabilitado: true, esgotado: false,
+    });
+  });
+
+  it('temporada nova: cada lote nasce com o jeito marcado na tela; sem marca, o de sempre', () => {
+    const vazio: EstruturaAtual = { lotes: [], unidades: [], filaDoSorteio: 0 };
+    const r = planejarEstrutura(vazio, {
+      periodos: [{ ...sex, sorteio: true }, { ...dom, sorteio: true }, { ...ter, sorteio: false }, { ...ter, dataInicio: d('2027-01-28T14:00:00-03:00'), dataFim: d('2027-01-30T12:00:00-03:00') }],
+      unidades: CHALES,
+    });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.lotesCriar.map((l) => l.sorteio)).toEqual([true, true, false, false]);
+    expect(r.plano!.lotesRemodelar).toEqual([]);
+  });
+
+  const rascunho = (historico: number[], sorteio: boolean[]): EstruturaAtual => ({
+    lotes: [sex, dom].map((p, i) => ({ id: `L${i + 1}`, numero: i + 1, ...p, historico: historico[i], sorteio: sorteio[i] })),
+    unidades: CHALES.map((u) => atualDe(u, 0)),
+    filaDoSorteio: 0,
+  });
+
+  it('sem ninguém no lote, ele troca de jeito à vontade — e as acomodações dele se refazem', () => {
+    const atual = rascunho([0, 0], [false, true]);
+    const r = planejarEstrutura(atual, {
+      periodos: [{ id: 'L1', ...sex, sorteio: true }, { id: 'L2', ...dom, sorteio: false }],
+      unidades: CHALES,
+    });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.lotesAtualizar).toEqual([
+      { id: 'L1', ...sex, sorteio: true },
+      { id: 'L2', ...dom, sorteio: false },
+    ]);
+    expect(r.plano!.lotesRemodelar).toEqual(['L1', 'L2']);
+  });
+
+  it('sem `sorteio` no pedido (a tela anterior), o lote fica como está — nada se refaz', () => {
+    const atual = rascunho([0, 0], [true, false]);
+    const r = planejarEstrutura(atual, { periodos: [{ id: 'L1', ...sex }, { id: 'L2', ...dom }], unidades: CHALES });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.lotesAtualizar).toEqual([]);
+    expect(r.plano!.lotesRemodelar).toEqual([]);
+  });
+
+  it('mudar a data de um lote de sorteio mantém o sorteio', () => {
+    const atual = rascunho([0, 0], [true, false]);
+    const novaSex = { dataInicio: d('2027-01-22T15:00:00-03:00'), dataFim: sex.dataFim };
+    const r = planejarEstrutura(atual, { periodos: [{ id: 'L1', ...novaSex }, { id: 'L2', ...dom }], unidades: CHALES });
+    expect(r.plano!.lotesAtualizar).toEqual([{ id: 'L1', ...novaSex, sorteio: true }]);
+    expect(r.plano!.lotesRemodelar).toEqual([]);
+  });
+
+  it('lote com inscritos não deixa de ser sorteio; lote com reserva direta não vira sorteio', () => {
+    const atual = rascunho([5, 2], [true, false]);
+    const r = planejarEstrutura(atual, {
+      periodos: [{ id: 'L1', ...sex, sorteio: false }, { id: 'L2', ...dom, sorteio: true }],
+      unidades: CHALES,
+    });
+    expect(r.plano).toBeNull();
+    expect(r.erros).toEqual([
+      'O lote 1 (sex 22/01 14h → dom 24/01 12h) já tem inscritos no sorteio: continua só de sorteio.',
+      'O lote 2 (dom 24/01 14h → ter 26/01 12h) já tem reservas registradas: continua com reserva direta.',
+    ]);
+  });
+
+  it('com gente num lote de sorteio, nenhuma acomodação sai: todas são vagas dele', () => {
+    const atual = rascunho([3, 0], [true, false]);
+    const r = planejarEstrutura(atual, {
+      periodos: [{ id: 'L1', ...sex }, { id: 'L2', ...dom }],
+      unidades: CHALES.slice(0, 3),
+    });
+    expect(r.plano).toBeNull();
+    expect(r.erros[0]).toBe('Quarto 4 é uma das vagas do lote 1, que é só de sorteio e já tem gente nele: fica na temporada.');
+  });
+
+  it('acrescentar acomodação com um lote de sorteio cheio de gente é permitido (mais vaga, nunca menos)', () => {
+    const atual = rascunho([3, 0], [true, false]);
+    const nova: UnidadePedida = { numero: 5, climatizacao: 'VENTILADOR', modoReserva: 'RESERVA_DIRETA' };
+    const r = planejarEstrutura(atual, { periodos: [{ id: 'L1', ...sex }, { id: 'L2', ...dom }], unidades: [...CHALES, nova] });
+    expect(r.erros).toEqual([]);
+    expect(r.plano!.unidadesCriar).toEqual([nova]);
   });
 });
 
@@ -667,5 +769,38 @@ describe('as reservas que nascem de uma inscrição levam as respostas junto', (
     const respostas = codigo.match(/this\.colunaDasRespostas\(/g) ?? [];
     // A alocação da diretoria não passa pelo formulário público: as outras 4 tratam.
     expect(respostas).toHaveLength(4);
+  });
+});
+
+describe('quem ganha uma vaga sai das outras filas (24/12/2026)', () => {
+  // "O usuário pode participar dos dois sorteios, mas se ganhar em um,
+  // automaticamente é apagado." Quatro caminhos dão vaga — a reserva direta,
+  // a alocação da diretoria, o sorteio e a promoção do suplente — e TODOS
+  // precisam tirar a pessoa das outras filas. Um caminho esquecido deixa
+  // alguém com vaga numa fila; o sorteio seguinte a escolheria (e o índice
+  // de uma vaga por pessoa derrubaria o sorteio inteiro).
+  const codigo = readFileSync(join(__dirname, 'colonia.service.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const inicioDeMetodo = /\n  (?:private |async |private async )+\w+\(|\n  \w+\(/g;
+  const metodoEm = (pos: number) => {
+    const inicios = [...codigo.matchAll(inicioDeMetodo)].map((m) => m.index!);
+    const ini = Math.max(...inicios.filter((i) => i < pos));
+    const fim = Math.min(...inicios.filter((i) => i > pos), codigo.length);
+    return { nome: codigo.slice(ini, fim).match(/(\w+)\(/)![1], corpo: codigo.slice(ini, fim) };
+  };
+
+  it('todo método que cria reserva também chama sairDasFilas', () => {
+    const criacoes = [...codigo.matchAll(/tx\.coloniaReserva\.create\(/g)].map((m) => metodoEm(m.index!));
+    // Controle: os quatro caminhos de hoje.
+    expect(criacoes.map((m) => m.nome).sort()).toEqual(
+      ['alocacaoManual', 'promoverProximoSuplente', 'realizarSorteio', 'reservarAcomodacao'],
+    );
+    for (const m of criacoes) expect({ metodo: m.nome, sai: m.corpo.includes('this.sairDasFilas(') }).toEqual({ metodo: m.nome, sai: true });
+  });
+
+  it('a fila trava o CPF por LOTE, não por temporada: ninguém mais barra a segunda inscrição pela temporada', () => {
+    expect(codigo).not.toMatch(/garantirCpfLivre/);
+    const entrar = metodoEm(codigo.indexOf('async entrarNoSorteio('));
+    expect(entrar.nome).toBe('entrarNoSorteio');
+    expect(entrar.corpo).toContain('f.loteId === dto.loteId');
   });
 });

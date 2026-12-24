@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { History, Lock, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { History, Lock, Plus, SlidersHorizontal, Ticket, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -9,7 +9,7 @@ import { Campo, Contador, Segmentado } from './campos-temporada';
 import { QuadroDosLotes } from './quadro-dos-lotes';
 import {
   PalavrasDaUnidade, PeriodoConfig, UnidadeConfig,
-  comHora, comQuantidade, dataPlausivel, diaCurto, diaDaSemana, fraseDosLotes, horaFalada, isoTeresina,
+  comHora, contar, comQuantidade, dataPlausivel, diaCurto, diaDaSemana, fraseDosLotes, horaFalada, isoTeresina,
   lotesPadrao, moverLotes, noitesEntre, padraoDosLotes, partesDaFrase, partesTeresina, primeiroCheckin, problemasDosPeriodos,
   proximoLote, refazerEmSequencia, rotuloDoPeriodo, rotuloNoites,
 } from '@/lib/colonia-temporada';
@@ -59,6 +59,13 @@ export function QuandoDaTemporada({
   const primeira = primeiroCheckin(periodos);
   const proximo = proximoLote(periodos, padrao);
   const unidadeMin = palavras.singular;
+  const deSorteio = unidades.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
+  const lotesDeSorteio = periodos.filter((p) => p.sorteio).length;
+  // "Os 4 chalés deste lote vão a sorteio" / "A acomodação deste lote vai".
+  const maiuscula = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+  const fraseDoSorteio = unidades.length === 1
+    ? `${maiuscula(palavras.o)} ${palavras.singular} deste lote vai a sorteio`
+    : `${maiuscula(palavras.os)} ${contar(unidades.length, palavras)} deste lote vão a sorteio`;
 
   function escolherData(data: string) {
     if (!dataPlausivel(data)) return; // ano no meio da digitação
@@ -192,7 +199,9 @@ export function QuandoDaTemporada({
 
           <div className="space-y-2">
             <p className="text-xs text-muted-foreground">
-              <span className="font-semibold text-foreground">Lote a lote.</span> Toque na data ou na hora para mudar só aquele lote.
+              <span className="font-semibold text-foreground">Lote a lote.</span> Toque na data ou na hora para mudar só aquele lote,
+              e escolha como cada um se reserva: direto pelo formulário ou por <span className="font-semibold text-amber-700 dark:text-amber-400">sorteio</span>
+              {lotesDeSorteio > 0 ? ` (${lotesDeSorteio === 1 ? '1 lote' : `${lotesDeSorteio} lotes`} por sorteio)` : ''}.
             </p>
             {/* O contêiner `lotes`: a linha deita pela largura DESTA lista (`lote-largo:`), não da tela. */}
             <ol className="space-y-2 [container-name:lotes] [container-type:inline-size]">
@@ -203,6 +212,9 @@ export function QuandoDaTemporada({
                   periodo={p}
                   problema={problemas.get(i)}
                   onMudar={(campo, parte, valor) => mudarMomento(i, campo, parte, valor)}
+                  onSorteio={(v) => setPeriodos((l) => l.map((x, k) => (k === i ? { ...x, sorteio: v } : x)))}
+                  fraseDoSorteio={fraseDoSorteio}
+                  deSorteio={deSorteio}
                   onRemover={periodos.length > 1 ? () => setPeriodos((l) => l.filter((_, k) => k !== i)) : undefined}
                 />
               ))}
@@ -236,11 +248,16 @@ export function QuandoDaTemporada({
  * ela precisa de ~724 px. Pelo tamanho da TELA (`sm:`) ela vazava do cartão
  * em 1366 px com a prévia ao lado e no tablet com a barra lateral (24/12).
  */
-function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
+function LinhaDoLote({ rotulo, periodo, problema, onMudar, onSorteio, fraseDoSorteio, deSorteio, onRemover }: {
   rotulo: string;
   periodo: PeriodoConfig;
   problema?: string;
   onMudar: (campo: 'inicio' | 'fim', parte: 'data' | 'hora', valor: string) => void;
+  onSorteio: (sorteio: boolean) => void;
+  /** "Os 4 chalés deste lote vão a sorteio". */
+  fraseDoSorteio: string;
+  /** Quantas acomodações são de sorteio nos lotes diretos (julho: o quarto 6). */
+  deSorteio: number;
   onRemover?: () => void;
 }) {
   const completo = !Number.isNaN(Date.parse(periodo.dataInicio)) && !Number.isNaN(Date.parse(periodo.dataFim));
@@ -256,8 +273,17 @@ function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
     </Button>
   ) : null;
 
+  const sorteio = !!periodo.sorteio;
+
   return (
-    <li className={cn('relative rounded-xl border p-3 lote-largo:py-2.5', periodo.travado && 'bg-muted/40', problema && 'border-red-300 dark:border-red-900/60')}>
+    <li
+      className={cn(
+        'relative rounded-xl border p-3 lote-largo:py-2.5',
+        sorteio && 'border-amber-300 bg-amber-50/50 dark:border-amber-900/60 dark:bg-amber-950/15',
+        periodo.travado && !sorteio && 'bg-muted/40',
+        problema && 'border-red-300 dark:border-red-900/60',
+      )}
+    >
       <div className="lote-largo:flex lote-largo:items-center lote-largo:gap-4">
         <div className="flex min-h-9 items-center justify-between gap-2 lote-largo:w-28 lote-largo:shrink-0 lote-largo:flex-col lote-largo:items-start lote-largo:justify-center lote-largo:gap-0">
           <p className="text-sm font-semibold">
@@ -275,8 +301,61 @@ function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
         </div>
         <span className="hidden lote-largo:ml-auto lote-largo:block">{acao}</span>
       </div>
+      <JeitoDeReservar
+        daqui={daqui}
+        sorteio={sorteio}
+        travado={!!periodo.travado}
+        onMudar={onSorteio}
+        explicacao={
+          sorteio
+            ? `${fraseDoSorteio} — a fila abre junto com o link.`
+            : deSorteio > 0
+              ? `Pelo formulário, por ordem de chegada; ${deSorteio} por sorteio quando as diretas acabarem.`
+              : 'Pelo formulário, por ordem de chegada.'
+        }
+      />
       {problema && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{problema}</p>}
     </li>
+  );
+}
+
+/**
+ * Direto ou sorteio, lote a lote (24/12/2026) — "essa definição é melhor
+ * definir qual lote é sorteio ou por preenchimento". Âmbar e o bilhete são o
+ * sorteio em todo o módulo (a página pública, o painel, as acomodações).
+ * Lote com reserva não troca: quem reservou direto não vira sorteio por
+ * baixo, e a fila de um sorteio não some numa edição.
+ */
+function JeitoDeReservar({ daqui, sorteio, travado, onMudar, explicacao }: {
+  daqui: string;
+  sorteio: boolean;
+  travado: boolean;
+  onMudar: (sorteio: boolean) => void;
+  explicacao: string;
+}) {
+  const botao = (ativo: boolean, cor: string) =>
+    cn(
+      'flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-colors lote-largo:flex-none',
+      ativo ? cor : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+      travado && 'cursor-not-allowed',
+    );
+  return (
+    <div className="mt-2.5 flex flex-col gap-1.5 border-t border-dashed border-border pt-2.5 lote-largo:flex-row lote-largo:items-center lote-largo:gap-3">
+      <div
+        role="group"
+        aria-label={`Como se reserva o ${daqui}`}
+        title={travado ? 'Tem reserva: o jeito de reservar fica como está' : undefined}
+        className={cn('flex h-9 shrink-0 rounded-lg border border-input bg-card p-0.5', travado && 'opacity-60')}
+      >
+        <button type="button" aria-pressed={!sorteio} disabled={travado} onClick={() => onMudar(false)} className={botao(!sorteio, 'bg-brand-800 text-white shadow-sm')}>
+          Reserva direta
+        </button>
+        <button type="button" aria-pressed={sorteio} disabled={travado} onClick={() => onMudar(true)} className={botao(sorteio, 'bg-amber-500 text-white shadow-sm dark:bg-amber-600')}>
+          <Ticket className="h-3.5 w-3.5 shrink-0" /> Sorteio
+        </button>
+      </div>
+      <p className="min-w-0 text-xs leading-snug text-muted-foreground">{explicacao}</p>
+    </div>
   );
 }
 

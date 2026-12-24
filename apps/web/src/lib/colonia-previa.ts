@@ -98,20 +98,28 @@ export function rascunhoDaPrevia(e: EntradaDaPrevia, agora: Date = new Date()): 
     ? [{ numero: 1, dataInicio: isoTeresina(somarDias(hoje, 30), '14:00'), dataFim: isoTeresina(somarDias(hoje, 32), '12:00') }]
     : numerados;
 
-  const diretas = quartos.filter((q) => q.modoReserva === 'RESERVA_DIRETA').length;
-  const sorteio = quartos.length - diretas;
-  const lotesDisp: LoteDisp[] = lotes.map((p, i) => ({
-    lote: { id: `previa-lote-${i + 1}`, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim },
-    quartos,
-    arDisponivel: quartos.some((q) => q.disponivel && q.climatizacao === 'AR_CONDICIONADO'),
-    ventiladorDiretoDisponivel: quartos.some((q) => q.disponivel && q.climatizacao === 'VENTILADOR'),
-    // As mesmas contas do servidor (`estadoDoLote`) com nada ocupado.
-    sorteioHabilitado: sorteio > 0 && diretas === 0,
-    esgotado: diretas === 0 && sorteio === 0,
-    sorteioTotal: sorteio,
-    sorteioLivres: sorteio,
-    quarto6AlocadoManualmente: false,
-  }));
+  const lotesDisp: LoteDisp[] = lotes.map((p, i) => {
+    // No lote só de sorteio (o fim de semana) toda acomodação é sorteada —
+    // o mesmo `modoNoLote` do servidor, com nada ocupado.
+    const soSorteio = 'sorteio' in p && p.sorteio === true;
+    const doLote = soSorteio
+      ? quartos.map((q) => ({ ...q, modoReserva: 'SORTEIO_OU_MANUAL' as const, disponivel: false }))
+      : quartos;
+    const diretas = doLote.filter((q) => q.modoReserva === 'RESERVA_DIRETA').length;
+    const sorteio = doLote.length - diretas;
+    return {
+      lote: { id: `previa-lote-${i + 1}`, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim, sorteio: soSorteio },
+      quartos: doLote,
+      arDisponivel: doLote.some((q) => q.disponivel && q.climatizacao === 'AR_CONDICIONADO'),
+      ventiladorDiretoDisponivel: doLote.some((q) => q.disponivel && q.climatizacao === 'VENTILADOR'),
+      // As mesmas contas do servidor (`estadoDoLote`) com nada ocupado.
+      sorteioHabilitado: sorteio > 0 && diretas === 0,
+      esgotado: diretas === 0 && sorteio === 0,
+      sorteioTotal: sorteio,
+      sorteioLivres: sorteio,
+      quarto6AlocadoManualmente: false,
+    };
+  });
 
   return {
     semDatas,
@@ -156,7 +164,10 @@ export function comprovanteDeExemplo(
   agora: Date = new Date(),
 ): ComprovanteInfo {
   const t = data.temporada;
-  const l = data.lotes[0];
+  // O lote do exemplo é o primeiro que tem o tipo pedido (o 1º lote pode ser
+  // só de sorteio e o 2º, direto — janeiro de 2027).
+  const modo = tipo === 'RESERVA' ? 'RESERVA_DIRETA' : 'SORTEIO_OU_MANUAL';
+  const l = data.lotes.find((x) => x.quartos.some((q) => q.modoReserva === modo)) ?? data.lotes[0];
   const quarto = l?.quartos.find((q) => q.modoReserva === 'RESERVA_DIRETA') ?? l?.quartos[0];
   return {
     protocolo: PROTOCOLO_DE_EXEMPLO,
