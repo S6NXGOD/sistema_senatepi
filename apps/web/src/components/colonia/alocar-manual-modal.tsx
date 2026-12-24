@@ -48,6 +48,7 @@ export function AlocarManualModal({
   loteNumero,
   quartos,
   sorteioInscritos,
+  unidade = 'Quarto',
   onClose,
   onSuccess,
 }: {
@@ -55,6 +56,8 @@ export function AlocarManualModal({
   loteNumero: number;
   quartos: QuartoPainel[];
   sorteioInscritos: number;
+  /** "Quarto", "Chalé"… — o nome da acomodação na temporada. */
+  unidade?: string;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -63,17 +66,21 @@ export function AlocarManualModal({
   const [resultados, setResultados] = useState<FiliadoBusca[]>([]);
   const [buscando, setBuscando] = useState(false);
 
-  // Q6 é do sorteio: com inscritos aguardando, a alocação manual não pode furar a fila.
-  const q6Bloqueado = sorteioInscritos > 0;
+  // A vaga de SORTEIO é do sorteio: com inscritos aguardando, a alocação
+  // manual não pode furar a fila (julho de 2026: o quarto 6).
+  const ehSorteio = (q: QuartoDisp) => q.modoReserva === 'SORTEIO_OU_MANUAL';
+  const sorteioBloqueado = sorteioInscritos > 0;
   const quartosOrdenados = useMemo(() => [...quartos].sort((a, b) => a.numero - b.numero), [quartos]);
   const [quartoId, setQuartoId] = useState<string>(() => {
     const livre = [...quartos]
       .sort((a, b) => a.numero - b.numero)
-      .find((q) => !q.ocupado && !(q.numero === 6 && sorteioInscritos > 0));
+      .find((q) => !q.ocupado && !(ehSorteio(q) && sorteioInscritos > 0));
     return livre?.id ?? '';
   });
   const quartoSel = quartos.find((q) => q.id === quartoId);
-  const isQ6 = quartoSel?.numero === 6;
+  const selDeSorteio = !!quartoSel && ehSorteio(quartoSel);
+  const vagasDeSorteio = quartosOrdenados.filter(ehSorteio);
+  const nomeDasVagas = vagasDeSorteio.length === 1 ? `O ${unidade} ${vagasDeSorteio[0].numero}` : `As vagas de sorteio`;
 
   const { register, control, watch, setValue, handleSubmit, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -119,7 +126,7 @@ export function AlocarManualModal({
 
   async function onSubmit(d: FormData) {
     if (!quartoId) {
-      toast.error('Selecione um quarto para a alocação.');
+      toast.error(`Escolha o ${unidade.toLowerCase()} da alocação.`);
       return;
     }
     setEnviando(true);
@@ -141,7 +148,7 @@ export function AlocarManualModal({
         aceiteTermoNoShow: true,
         consentimentoLgpd: true,
       });
-      toast.success(`Alocação manual realizada (Quarto ${quartoSel?.numero}).`);
+      toast.success(`Alocação manual realizada (${unidade} ${quartoSel?.numero}).`);
       onSuccess();
     } catch (e: any) {
       toast.error(e?.response?.data?.message ?? 'Não foi possível alocar.');
@@ -173,22 +180,22 @@ export function AlocarManualModal({
         </div>
 
         <form onSubmit={handleSubmit(onSubmit)} className="flex-1 space-y-4 overflow-y-auto p-5">
-          {/* Seletor de quarto (Q1–Q6) */}
+          {/* Seletor da acomodação */}
           <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">Quarto de destino *</label>
+            <label className="text-xs font-medium text-muted-foreground">{unidade} de destino *</label>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
               {quartosOrdenados.map((q) => {
                 const ar = q.climatizacao === 'AR_CONDICIONADO';
                 const ativo = q.id === quartoId;
-                const q6Trava = q.numero === 6 && q6Bloqueado;
-                const desabilitado = q.ocupado || q6Trava;
+                const travaSorteio = ehSorteio(q) && sorteioBloqueado;
+                const desabilitado = q.ocupado || travaSorteio;
                 return (
                   <button
                     key={q.id}
                     type="button"
                     disabled={desabilitado}
                     onClick={() => setQuartoId(q.id)}
-                    title={q.ocupado ? 'Ocupado' : q6Trava ? 'Sorteio público em andamento' : ar ? 'Ar-condicionado' : 'Ventilador'}
+                    title={q.ocupado ? 'Ocupado' : travaSorteio ? 'Sorteio público em andamento' : `${ar ? 'Ar-condicionado' : 'Ventilador'}${ehSorteio(q) ? ' · vaga do sorteio' : ''}`}
                     className={cn(
                       'flex flex-col items-center gap-1 rounded-lg border p-2 text-xs transition-colors',
                       desabilitado
@@ -201,31 +208,31 @@ export function AlocarManualModal({
                     {ar
                       ? <Snowflake className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                       : <Fan className="h-4 w-4 text-brand-600 dark:text-brand-400" />}
-                    <span className="font-bold">Q{q.numero}</span>
-                    <span className="text-[9px] text-muted-foreground">{q.ocupado ? 'ocupado' : q6Trava ? 'sorteio' : ar ? 'Ar' : 'Vent.'}</span>
+                    <span className="font-bold">{unidade.charAt(0)}{q.numero}</span>
+                    <span className="text-[9px] text-muted-foreground">{q.ocupado ? 'ocupado' : travaSorteio ? 'sorteio' : ehSorteio(q) ? 'sorteio' : ar ? 'Ar' : 'Vent.'}</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Q6 indisponível: já há inscritos no sorteio público (não pode furar a fila) */}
-          {q6Bloqueado && (
+          {/* Vaga de sorteio indisponível: já há inscritos no sorteio público (não pode furar a fila) */}
+          {sorteioBloqueado && vagasDeSorteio.length > 0 && (
             <div className="flex items-start gap-2 rounded-lg border border-sky-300 bg-sky-50 p-3 text-sm text-sky-800 dark:border-sky-900/40 dark:bg-sky-950/20 dark:text-sky-200">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
               <span>
-                O <strong>Quarto 6</strong> está indisponível para alocação manual: há{' '}
+                <strong>{nomeDasVagas}</strong> {vagasDeSorteio.length === 1 ? 'está indisponível' : 'estão indisponíveis'} para alocação manual: há{' '}
                 <strong>{sorteioInscritos}</strong> {sorteioInscritos === 1 ? 'inscrito' : 'inscritos'} no
                 sorteio público deste lote. Realize o sorteio para definir o ocupante.
               </span>
             </div>
           )}
 
-          {/* Aviso apenas para o Quarto 6 quando ainda é permitido (encerra o sorteio) */}
-          {isQ6 && !q6Bloqueado && (
+          {/* Aviso para a vaga de sorteio quando ainda é permitido (encerra o sorteio) */}
+          {selDeSorteio && !sorteioBloqueado && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-              <span><strong>Aviso:</strong> alocar no Quarto 6 bloqueia/encerra o Sorteio público deste lote.</span>
+              <span><strong>Aviso:</strong> o {unidade} {quartoSel?.numero} é a vaga do sorteio — alocar nele {vagasDeSorteio.length === 1 ? 'encerra' : 'tira uma vaga d'}o sorteio público deste lote.</span>
             </div>
           )}
 
@@ -295,7 +302,7 @@ export function AlocarManualModal({
 
           <Button type="submit" className="w-full" disabled={enviando || !quartoId}>
             {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
-            {quartoSel ? `Confirmar alocação no Quarto ${quartoSel.numero}` : 'Confirmar alocação'}
+            {quartoSel ? `Confirmar alocação no ${unidade} ${quartoSel.numero}` : 'Confirmar alocação'}
           </Button>
         </form>
       </div>

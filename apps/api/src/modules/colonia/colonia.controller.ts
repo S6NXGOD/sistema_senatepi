@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -9,11 +10,16 @@ import {
   Query,
   Req,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { ColoniaService } from './colonia.service';
+import { ColoniaTemporadasService } from './colonia-temporadas.service';
+import { AtualizarTemporadaDto, CriarTemporadaDto } from './dto/temporada.dto';
 import {
   AlocacaoManualDto,
   CancelarReservaDto,
@@ -34,7 +40,10 @@ import { conteudoDisposto } from '@core/infra';
 @Modulo('colonia')
 @Controller('colonia')
 export class ColoniaController {
-  constructor(private readonly service: ColoniaService) {}
+  constructor(
+    private readonly service: ColoniaService,
+    private readonly temporadasService: ColoniaTemporadasService,
+  ) {}
 
   private ctx(req: Request, userId?: string) {
     return { ip: req.ip, userAgent: req.headers['user-agent'], userId };
@@ -69,6 +78,57 @@ export class ColoniaController {
   @Get('admin/temporadas')
   temporadas() {
     return this.service.listarTemporadas();
+  }
+
+  // ---- Configuração da temporada pela tela (23/12/2026) ----
+
+  @ApiBearerAuth()
+  @Post('admin/temporadas')
+  criarTemporada(
+    @Body() dto: CriarTemporadaDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.temporadasService.criar(dto, this.ctx(req, userId));
+  }
+
+  @ApiBearerAuth()
+  @Get('admin/temporadas/:id/configuracao')
+  configuracao(@Param('id') id: string) {
+    return this.temporadasService.configuracao(id);
+  }
+
+  @ApiBearerAuth()
+  @Patch('admin/temporadas/:id')
+  atualizarTemporada(
+    @Param('id') id: string,
+    @Body() dto: AtualizarTemporadaDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.temporadasService.atualizar(id, dto, this.ctx(req, userId));
+  }
+
+  @ApiBearerAuth()
+  @Post('admin/temporadas/:id/foto')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('foto', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))
+  fotoTemporada(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    if (!file) throw new BadRequestException('Escolha uma foto.');
+    if (!file.mimetype.startsWith('image/')) throw new BadRequestException('Envie uma imagem (JPG, PNG ou WebP).');
+    return this.temporadasService.enviarFoto(id, file.buffer, this.ctx(req, userId));
+  }
+
+  /** A página pública desta temporada como o filiado verá — mesmo com o link fechado. */
+  @ApiBearerAuth()
+  @Get('admin/temporadas/:id/previa')
+  previa(@Param('id') id: string) {
+    return this.temporadasService.previa(id);
   }
 
   @ApiBearerAuth()

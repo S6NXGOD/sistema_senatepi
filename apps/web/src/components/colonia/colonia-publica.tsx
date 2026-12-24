@@ -5,15 +5,20 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Snowflake, Fan, Ticket, Phone, AlertTriangle, Sun, Waves,
   UserCheck, UserX, ArrowRight, ArrowLeft, CalendarCheck2, CalendarX2, Clock, Ban, Sparkles,
-  BedDouble, MapPin, Clock3, Instagram, X, Footprints, Navigation,
+  BedDouble, MapPin, Clock3, Instagram, X, Navigation, Eye, Check,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Logo } from '@/components/logo';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Card, CardContent } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { getDisponibilidade, partesData, SECRETARIA, ESTRUTURA_QUARTO, AVISO_NOSHOW_24H, LoteDisp, QuartoDisp } from '@/lib/colonia';
+import {
+  getDisponibilidade, getPrevia, partesData, fraseDaEstrutura, SECRETARIA, AVISO_NOSHOW_24H,
+  ApresentacaoTemporada, LocalTemporada, LoteDisp, QuartoDisp,
+} from '@/lib/colonia';
+import { noitesEntre, rotuloNoites, tituloDoSorteio, vagasDeSorteio } from '@/lib/colonia-temporada';
 import { CheckoutModal, TipoCheckout } from '@/components/colonia/checkout-modal';
 import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
@@ -34,21 +39,47 @@ function WhatsAppIcon({ className }: { className?: string }) {
   );
 }
 
-export function ColoniaPublica({ slug }: { slug?: string }) {
+/**
+ * A página pública da colônia — e, com `previa`, a MESMA página para a
+ * diretoria conferir uma temporada antes de abrir o link (23/12/2026): sem a
+ * pergunta de filiado, com uma faixa dizendo que é prévia e sem reservar.
+ */
+export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: string }) {
   const qc = useQueryClient();
-  const [etapa, setEtapa] = useState<'gate' | 'vitrine'>('gate');
+  const [etapa, setEtapa] = useState<'gate' | 'vitrine'>(previa ? 'vitrine' : 'gate');
   const [naoFiliado, setNaoFiliado] = useState(false);
   const [checkout, setCheckout] = useState<{ lote: LoteDisp['lote']; tipo: TipoCheckout; quarto?: QuartoDisp } | null>(null);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['colonia-disponibilidade', slug ?? 'ativa'],
-    queryFn: () => getDisponibilidade(slug),
+    // Cabeça literal: a prévia é a mesma vitrine, só muda de onde vem.
+    queryKey: ['colonia-disponibilidade', previa ? `previa:${previa}` : slug ?? 'ativa'],
+    queryFn: () => (previa ? getPrevia(previa) : getDisponibilidade(slug)),
     enabled: etapa === 'vitrine',
     retry: false,
   });
 
   const status = (error as any)?.response?.status;
   const indisponivel = status === 403 || status === 404;
+  const temporada = data?.temporada;
+  const unidade = temporada?.unidadeNome || 'Quarto';
+  // As vagas de sorteio da temporada (julho: o quarto 6). Nenhuma → sem sorteio na página.
+  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos));
+  const tituloSorteio = tituloDoSorteio(vagas, unidade);
+  // Como o comprovante diz a vaga de quem entra na fila: "Chalé 6 (Ventilador)"
+  // quando é uma só; "um dos 2 chalés do sorteio" quando são várias.
+  const vagaDoSorteio = !tituloSorteio
+    ? null
+    : vagas.length === 1
+      ? tituloSorteio.replace(/^Sorteio do /, '')
+      : `um dos ${tituloSorteio.replace(/^Sorteio de /, '')} do sorteio`;
+
+  function escolher(l: LoteDisp, tipo: TipoCheckout, quarto?: QuartoDisp) {
+    if (previa) {
+      toast.info('Isto é a prévia: as reservas abrem quando o link da temporada for ativado.');
+      return;
+    }
+    setCheckout({ lote: l.lote, tipo, quarto });
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-brand-50/60 via-background to-background dark:from-brand-900/10">
@@ -62,6 +93,18 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
           <ThemeToggle />
         </div>
       </header>
+
+      {previa && (
+        <div className="border-b border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/60 dark:text-amber-200">
+          <div className="mx-auto flex max-w-5xl items-center gap-2 px-4 py-2 text-sm">
+            <Eye className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <strong>Prévia</strong> — é assim que o filiado verá.{' '}
+              {temporada ? (temporada.status === 'ATIVA' ? 'O link está aberto.' : 'O link ainda está fechado.') : ''}
+            </span>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto max-w-5xl px-4 py-8 sm:py-12">
         {/* ETAPA 1 — GATEKEEPER */}
@@ -121,9 +164,11 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
                   <p className="max-w-md text-sm text-muted-foreground">
                     Não há campanha aberta no momento. Acompanhe os canais oficiais do {tenant.sigla} para a próxima temporada.
                   </p>
-                  <Button variant="outline" className="mt-2" onClick={() => setEtapa('gate')}>
-                    <ArrowLeft className="h-4 w-4" /> Voltar ao início
-                  </Button>
+                  {!previa && (
+                    <Button variant="outline" className="mt-2" onClick={() => setEtapa('gate')}>
+                      <ArrowLeft className="h-4 w-4" /> Voltar ao início
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             )}
@@ -131,22 +176,26 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
             {data && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <Button variant="ghost" size="icon" onClick={() => setEtapa('gate')} aria-label="Voltar" title="Voltar">
-                      <ArrowLeft className="h-5 w-5" />
-                    </Button>
-                    <div>
-                      <h1 className="text-xl font-bold sm:text-2xl">Temporada {data.temporada.nome}</h1>
-                      <p className="text-sm text-muted-foreground">Escolha um lote e reserve seu quarto</p>
+                  <div className="flex min-w-0 items-center gap-3">
+                    {!previa && (
+                      <Button variant="ghost" size="icon" onClick={() => setEtapa('gate')} aria-label="Voltar" title="Voltar">
+                        <ArrowLeft className="h-5 w-5" />
+                      </Button>
+                    )}
+                    <div className="min-w-0">
+                      <h1 className="break-words text-xl font-bold sm:text-2xl">{data.temporada.nome}</h1>
+                      <p className="text-sm text-muted-foreground">Escolha um lote e reserve seu {unidade.toLowerCase()}</p>
                     </div>
                   </div>
-                  <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">
-                    Reservas abertas
-                  </Badge>
+                  {data.temporada.status !== 'INATIVA' && (
+                    <Badge className="bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">
+                      Reservas abertas
+                    </Badge>
+                  )}
                 </div>
 
-                {/* Localização da colônia (foto + praias próximas + mapa) — topo */}
-                <LocalizacaoCard />
+                {/* Onde fica: foto, cidade, o que tem por perto e o mapa — da temporada */}
+                <LocalizacaoCard local={data.temporada.local} />
 
                 {/* Aviso do prazo de cancelamento (Termo de No-Show) */}
                 <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
@@ -159,13 +208,14 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
                     <LoteCard
                       key={l.lote.id}
                       l={l}
-                      onEscolher={(tipo, quarto) => setCheckout({ lote: l.lote, tipo, quarto })}
+                      temporada={data.temporada}
+                      onEscolher={(tipo, quarto) => escolher(l, tipo, quarto)}
                     />
                   ))}
                 </div>
 
-                {/* Sorteio do Quarto 6 — float fechável no rodapé (some após a data) */}
-                <SorteioFloat dataSorteio={data.temporada.dataSorteio} />
+                {/* Sorteio — float fechável no rodapé (some após a data; só se a temporada tem sorteio) */}
+                {tituloSorteio && <SorteioFloat titulo={tituloSorteio} dataSorteio={data.temporada.dataSorteio} />}
               </>
             )}
           </div>
@@ -234,6 +284,8 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
         <CheckoutModal
           slug={data.temporada.slug}
           campanha={data.temporada.nome}
+          temporada={data.temporada}
+          vagaDoSorteio={vagaDoSorteio}
           lote={checkout.lote}
           tipo={checkout.tipo}
           quarto={checkout.quarto}
@@ -249,12 +301,22 @@ export function ColoniaPublica({ slug }: { slug?: string }) {
 // Card de Lote — DATA/HORÁRIO em destaque máximo
 // ---------------------------------------------------------------------------
 
-function LoteCard({ l, onEscolher }: { l: LoteDisp; onEscolher: (tipo: TipoCheckout, quarto?: QuartoDisp) => void }) {
+function LoteCard({ l, temporada, onEscolher }: {
+  l: LoteDisp;
+  temporada: ApresentacaoTemporada;
+  onEscolher: (tipo: TipoCheckout, quarto?: QuartoDisp) => void;
+}) {
+  const unidade = temporada.unidadeNome || 'Quarto';
   const arQuarto = primeiroDisponivel(l.quartos, 'AR_CONDICIONADO');
   const ventQuarto = primeiroDisponivel(l.quartos, 'VENTILADOR');
   const ini = partesData(l.lote.dataInicio);
   const fim = partesData(l.lote.dataFim);
   const vagasDiretas = l.quartos.filter((q) => q.disponivel).length;
+  // Categoria que a temporada não tem não aparece — "esgotado" é só para o que acabou.
+  const temAr = l.quartos.some((q) => q.climatizacao === 'AR_CONDICIONADO' && q.modoReserva === 'RESERVA_DIRETA');
+  const temVent = l.quartos.some((q) => q.climatizacao === 'VENTILADOR' && q.modoReserva === 'RESERVA_DIRETA');
+  const noites = noitesEntre(l.lote.dataInicio, l.lote.dataFim);
+  const estrutura = fraseDaEstrutura(temporada);
 
   return (
     <Card className="flex flex-col overflow-hidden">
@@ -269,7 +331,7 @@ function LoteCard({ l, onEscolher }: { l: LoteDisp; onEscolher: (tipo: TipoCheck
         <DataBloco rotulo="Check-in" Icon={CalendarCheck2} partes={ini} />
         <div className="flex flex-col items-center gap-1 self-center text-muted-foreground">
           <ArrowRight className="h-5 w-5" />
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">2 noites</span>
+          <span className="whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">{rotuloNoites(noites)}</span>
         </div>
         <DataBloco rotulo="Check-out" Icon={CalendarX2} partes={fim} />
       </div>
@@ -295,17 +357,17 @@ function LoteCard({ l, onEscolher }: { l: LoteDisp; onEscolher: (tipo: TipoCheck
           </div>
         ) : (
           <>
-            {l.arDisponivel ? (
-              <AcaoBtn Icon={Snowflake} texto="Reservar Quarto com Ar-condicionado" onClick={() => arQuarto && onEscolher('AR', arQuarto)} />
+            {temAr && (l.arDisponivel ? (
+              <AcaoBtn Icon={Snowflake} texto={`Reservar ${unidade} com Ar-condicionado`} onClick={() => arQuarto && onEscolher('AR', arQuarto)} />
             ) : (
               <LinhaEsgotada Icon={Snowflake} texto="Ar-condicionado esgotado" />
-            )}
+            ))}
 
-            {l.ventiladorDiretoDisponivel ? (
-              <AcaoBtn Icon={Fan} texto="Reservar Quarto com Ventilador" variant="secondary" onClick={() => ventQuarto && onEscolher('VENTILADOR', ventQuarto)} />
+            {temVent && (l.ventiladorDiretoDisponivel ? (
+              <AcaoBtn Icon={Fan} texto={`Reservar ${unidade} com Ventilador`} variant="secondary" onClick={() => ventQuarto && onEscolher('VENTILADOR', ventQuarto)} />
             ) : (
               <LinhaEsgotada Icon={Fan} texto="Ventilador esgotado" />
-            )}
+            ))}
 
             {l.sorteioHabilitado && (
               <AcaoBtn
@@ -318,10 +380,12 @@ function LoteCard({ l, onEscolher }: { l: LoteDisp; onEscolher: (tipo: TipoCheck
           </>
         )}
 
-        {/* Estrutura padrão dos quartos */}
-        <p className="flex items-start gap-1 pt-1 text-[10px] leading-tight text-muted-foreground">
-          <BedDouble className="mt-0.5 h-3 w-3 shrink-0" /> {ESTRUTURA_QUARTO}
-        </p>
+        {/* O que tem em cada acomodação (da temporada) */}
+        {estrutura && (
+          <p className="flex items-start gap-1 pt-1 text-[11px] leading-snug text-muted-foreground">
+            <BedDouble className="mt-0.5 h-3 w-3 shrink-0" /> {estrutura}
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -376,48 +440,54 @@ function StatusBadge({ l }: { l: LoteDisp }) {
 }
 
 // ---------------------------------------------------------------------------
-// Localização da colônia (topo): foto, praias próximas e link do mapa
+// Onde fica (topo): foto, cidade, o que tem por perto e o link do mapa.
+// Da TEMPORADA desde 23/12/2026 — antes, Luís Correia estava escrito aqui.
 // ---------------------------------------------------------------------------
 
-const MAPS_URL = 'https://maps.app.goo.gl/qmtzkZSe9rb9ZmP78';
-
-function LocalizacaoCard() {
+function LocalizacaoCard({ local }: { local?: LocalTemporada }) {
+  // API anterior (janela de troca) ou temporada sem nada do lugar: sem card.
+  if (!local || (!local.cidade && !local.fotoUrl && !local.mapaUrl && local.destaques.length === 0)) return null;
   return (
     <Card className="overflow-hidden">
-      <div className="grid sm:grid-cols-2">
-        <div className="relative min-h-[12rem] sm:min-h-full">
-          <img
-            src="/lc.png"
-            alt={`Colônia de Férias do ${tenant.sigla}`}
-            className="h-full w-full object-cover"
-          />
-          <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur">
-            <MapPin className="h-3.5 w-3.5" /> Luís Correia · PI
-          </span>
-        </div>
+      <div className={local.fotoUrl ? 'grid sm:grid-cols-2' : ''}>
+        {local.fotoUrl && (
+          <div className="relative min-h-[12rem] sm:min-h-full">
+            <img src={local.fotoUrl} alt={local.nome} className="absolute inset-0 h-full w-full object-cover" />
+            {local.cidade && (
+              <span className="absolute left-3 top-3 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur">
+                <MapPin className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{local.cidade}</span>
+              </span>
+            )}
+          </div>
+        )}
         <CardContent className="flex flex-col gap-3 p-5">
           <div>
             <h2 className="text-lg font-bold">Onde você vai ficar</h2>
-            <p className="text-sm text-muted-foreground">Colônia de Férias do {tenant.sigla}</p>
+            <p className="text-sm text-muted-foreground">
+              {local.nome}
+              {!local.fotoUrl && local.cidade ? ` · ${local.cidade}` : ''}
+            </p>
           </div>
-          <ul className="space-y-2 text-sm">
-            <li className="flex items-start gap-2">
-              <Waves className="mt-0.5 h-4 w-4 shrink-0 text-brand-700 dark:text-brand-400" />
-              <span>A <strong>200 metros</strong> da <strong>Praia de Atalaia</strong> e da <strong>Praia do Coqueiro</strong>.</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <Footprints className="mt-0.5 h-4 w-4 shrink-0 text-brand-700 dark:text-brand-400" />
-              <span>Perto o suficiente para ir <strong>a pé</strong> até as praias.</span>
-            </li>
-          </ul>
-          <a
-            href={MAPS_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mt-auto inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-brand-800 font-semibold text-white transition-colors hover:bg-brand-700"
-          >
-            <Navigation className="h-4 w-4" /> Abrir no mapa
-          </a>
+          {local.destaques.length > 0 && (
+            <ul className="space-y-2 text-sm">
+              {local.destaques.map((d) => (
+                <li key={d} className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand-700 dark:text-brand-400" />
+                  <span>{d}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {local.mapaUrl && (
+            <a
+              href={local.mapaUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-auto inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-brand-800 font-semibold text-white transition-colors hover:bg-brand-700"
+            >
+              <Navigation className="h-4 w-4" /> Abrir no mapa
+            </a>
+          )}
         </CardContent>
       </div>
     </Card>
@@ -425,12 +495,12 @@ function LocalizacaoCard() {
 }
 
 // ---------------------------------------------------------------------------
-// Sorteio do Quarto 6: float fechável no rodapé (some após a data do sorteio)
+// Sorteio: float fechável no rodapé (some após a data do sorteio)
 // ---------------------------------------------------------------------------
 
 const INSTAGRAM_URL = 'https://instagram.com/senatepienfermagem';
 
-function SorteioFloat({ dataSorteio }: { dataSorteio?: string | null }) {
+function SorteioFloat({ titulo, dataSorteio }: { titulo: string; dataSorteio?: string | null }) {
   const [aberto, setAberto] = useState(true);
 
   // Após a data anunciada, o sorteio já aconteceu → não exibir mais o aviso.
@@ -439,9 +509,10 @@ function SorteioFloat({ dataSorteio }: { dataSorteio?: string | null }) {
   let dataFmt: string | null = null;
   if (dataSorteio) {
     const d = new Date(dataSorteio);
-    const semana = d.toLocaleDateString('pt-BR', { weekday: 'long' });
-    const dia = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const tz = { timeZone: 'America/Fortaleza' } as const;
+    const semana = d.toLocaleDateString('pt-BR', { ...tz, weekday: 'long' });
+    const dia = d.toLocaleDateString('pt-BR', { ...tz, day: '2-digit', month: '2-digit' });
+    const hora = d.toLocaleTimeString('pt-BR', { ...tz, hour: '2-digit', minute: '2-digit' });
     dataFmt = `${semana.charAt(0).toUpperCase() + semana.slice(1)}, ${dia} às ${hora}h`;
   }
 
@@ -453,7 +524,7 @@ function SorteioFloat({ dataSorteio }: { dataSorteio?: string | null }) {
         onClick={() => setAberto(true)}
         className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full bg-amber-500 px-4 py-3 text-sm font-semibold text-white shadow-lg transition-transform hover:scale-105"
       >
-        <Ticket className="h-4 w-4" /> Sorteio do Q6
+        <Ticket className="h-4 w-4" /> Sorteio
       </button>
     );
   }
@@ -467,7 +538,7 @@ function SorteioFloat({ dataSorteio }: { dataSorteio?: string | null }) {
           </div>
           <div className="min-w-0 flex-1 text-sm">
             <div className="flex items-start justify-between gap-2">
-              <p className="font-semibold text-amber-900 dark:text-amber-200">Sorteio do Quarto 6 (Ventilador)</p>
+              <p className="font-semibold text-amber-900 dark:text-amber-200">{titulo}</p>
               <button
                 type="button"
                 onClick={() => setAberto(false)}
@@ -486,7 +557,7 @@ function SorteioFloat({ dataSorteio }: { dataSorteio?: string | null }) {
               </p>
             )}
             <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
-              Vagas diretas esgotadas? <strong>Entre na fila</strong> do sorteio do Quarto 6. Quem for sorteado é
+              Vagas diretas esgotadas? <strong>Entre na fila</strong> do sorteio. Quem for sorteado é
               contatado pela equipe — se não confirmar, o próximo suplente assume.
             </p>
           </div>

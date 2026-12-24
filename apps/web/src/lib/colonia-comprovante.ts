@@ -1,12 +1,12 @@
 import {
   Climatizacao,
-  ESTRUTURA_QUARTO,
   AVISO_LEGAL_RESERVA,
   SECRETARIA,
-  LABEL_CLIMATIZACAO,
+  fraseDaEstrutura,
   formatarDataHoraLote,
   mascaraCpf,
 } from './colonia';
+import { nomeDaAcomodacao, rotuloClimatizacao } from './colonia-temporada';
 import {
   VERDE, CINZA, AMBAR_BG, AMBAR_BORDA, AMBAR_TXT, MARGEM, desenharCabecalho,
 } from './pdf-institucional';
@@ -28,6 +28,32 @@ export interface ComprovanteInfo {
   dataFim: string; // ISO
   quartoNumero?: number;
   climatizacao?: Climatizacao;
+  /**
+   * Da TEMPORADA desde 23/12/2026 — o comprovante de julho dizia "Quarto" e a
+   * estrutura fixa; uma temporada de chalés em outro lugar não pode sair igual.
+   * Ausentes (API anterior), valem os textos de julho.
+   */
+  unidadeNome?: string;
+  estrutura?: string | null;
+  /** "Chalé 6 (Ventilador)" — a vaga de sorteio; várias: "um dos 2 chalés do sorteio". */
+  vagaDoSorteio?: string | null;
+  local?: { nome: string; cidade: string | null; mapaUrl: string | null } | null;
+}
+
+/** "Chalé 3 — Ar-condicionado". */
+function acomodacaoDoTitular(info: ComprovanteInfo): string | null {
+  if (info.tipo === 'SORTEIO') return `${info.vagaDoSorteio ?? 'Vaga do sorteio'} — a definir por sorteio`;
+  if (!info.quartoNumero || !info.climatizacao) return null;
+  return `${nomeDaAcomodacao(info.unidadeNome, info.quartoNumero)} — ${rotuloClimatizacao(info.climatizacao)}`;
+}
+
+function estruturaDe(info: ComprovanteInfo): string | null {
+  return fraseDaEstrutura({ unidadeNome: info.unidadeNome, estrutura: info.estrutura });
+}
+
+function localDe(info: ComprovanteInfo): string | null {
+  if (!info.local) return null;
+  return [info.local.nome, info.local.cidade].filter(Boolean).join(' — ');
 }
 
 /** Texto pronto para compartilhar no WhatsApp (usado pelo botão da tela de sucesso). */
@@ -42,12 +68,13 @@ export function montarTextoCompartilhamento(info: ComprovanteInfo, linkPublico?:
     `🟢 Check-in: ${formatarDataHoraLote(info.dataInicio)}`,
     `🔴 Check-out: ${formatarDataHoraLote(info.dataFim)}`,
   ];
-  if (!sorteio && info.quartoNumero && info.climatizacao) {
-    linhas.push(`🛏️ Quarto ${info.quartoNumero} — ${LABEL_CLIMATIZACAO[info.climatizacao]}`);
-  } else if (sorteio) {
-    linhas.push('🎟️ Quarto 6 (Ventilador) — a definir por sorteio');
-  }
-  linhas.push(ESTRUTURA_QUARTO);
+  const acomodacao = acomodacaoDoTitular(info);
+  if (acomodacao) linhas.push(`${sorteio ? '🎟️' : '🛏️'} ${acomodacao}`);
+  const estrutura = estruturaDe(info);
+  if (estrutura) linhas.push(estrutura);
+  const local = localDe(info);
+  if (local) linhas.push(`📍 ${local}`);
+  if (info.local?.mapaUrl) linhas.push(`🗺️ ${info.local.mapaUrl}`);
   linhas.push(`🔖 Protocolo: ${info.protocolo}`);
   if (linkPublico) linhas.push('', linkPublico);
   return linhas.join('\n');
@@ -108,10 +135,15 @@ export async function gerarComprovantePdf(info: ComprovanteInfo): Promise<void> 
   linha('Lote:', `Lote ${info.loteNumero}`);
   linha('Check-in:', formatarDataHoraLote(info.dataInicio));
   linha('Check-out:', formatarDataHoraLote(info.dataFim));
-  if (info.tipo === 'SORTEIO') {
-    linha('Quarto:', 'Quarto 6 (Ventilador) — a definir por sorteio');
-  } else if (info.quartoNumero && info.climatizacao) {
-    linha('Quarto:', `Quarto ${info.quartoNumero} — ${LABEL_CLIMATIZACAO[info.climatizacao]}`);
+  const acomodacao = acomodacaoDoTitular(info);
+  if (acomodacao) linha(`${info.unidadeNome || 'Quarto'}:`, acomodacao);
+  const local = localDe(info);
+  if (local) {
+    // O nome do lugar pode ser longo: quebra dentro da coluna do valor.
+    doc.setTextColor(...CINZA);
+    doc.text('Local:', M, y);
+    doc.setTextColor(30, 35, 40);
+    (doc.splitTextToSize(local, contentW - 42) as string[]).forEach((l) => { doc.text(l, M + 42, y); y += 6; });
   }
   y += 2;
 
@@ -131,14 +163,17 @@ export async function gerarComprovantePdf(info: ComprovanteInfo): Promise<void> 
     y += h + 8;
   }
 
-  // ---- Estrutura do quarto ----
-  doc.setTextColor(...CINZA);
-  doc.setFontSize(9);
-  doc.splitTextToSize(ESTRUTURA_QUARTO, contentW).forEach((l: string) => {
-    doc.text(l, M, y);
-    y += 5;
-  });
-  y += 6;
+  // ---- Estrutura da acomodação ----
+  const estrutura = estruturaDe(info);
+  if (estrutura) {
+    doc.setTextColor(...CINZA);
+    doc.setFontSize(9);
+    doc.splitTextToSize(estrutura, contentW).forEach((l: string) => {
+      doc.text(l, M, y);
+      y += 5;
+    });
+    y += 6;
+  }
 
   // ---- Aviso legal (destaque) ----
   doc.setFont('helvetica', 'bold');

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  Search, ExternalLink, Copy, Settings2, Umbrella, Users,
+  Search, ExternalLink, Copy, Settings2, Umbrella, Users, Plus, MapPin, CalendarRange,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
@@ -14,12 +14,17 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { listarCampanhas, CampanhaResumo } from '@/lib/colonia';
+import { intervaloDaTemporada } from '@/lib/colonia-temporada';
+import { useAuth } from '@/lib/auth';
+import { podeEditar } from '@/lib/permissoes';
 
 type FiltroStatus = 'TODAS' | 'ATIVA' | 'INATIVA';
 
 export default function ColoniaCampanhasPage() {
   const [busca, setBusca] = useState('');
   const [status, setStatus] = useState<FiltroStatus>('TODAS');
+  const { user } = useAuth();
+  const pode = podeEditar(user?.role, user?.permissoes, 'colonia');
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['colonia-campanhas'],
@@ -59,6 +64,11 @@ export default function ColoniaCampanhasPage() {
             <p className="text-sm text-muted-foreground">Campanhas e links públicos de reserva</p>
           </div>
         </div>
+        {pode && (
+          <Link href="/colonia-admin/nova" className="w-full sm:w-auto">
+            <Button className="w-full"><Plus className="h-4 w-4" /> Nova temporada</Button>
+          </Link>
+        )}
       </div>
 
       {/* Filtros rápidos */}
@@ -104,8 +114,11 @@ export default function ColoniaCampanhasPage() {
         </Carregando>
       ) : campanhas.length === 0 ? (
         <Card>
-          <CardContent className="py-20 text-center text-muted-foreground">
-            {data && data.length > 0 ? 'Nenhuma campanha encontrada com esses filtros.' : 'Nenhuma campanha cadastrada.'}
+          <CardContent className="flex flex-col items-center gap-3 py-16 text-center text-muted-foreground">
+            {data && data.length > 0 ? 'Nenhuma campanha encontrada com esses filtros.' : 'Nenhuma temporada cadastrada ainda.'}
+            {pode && !(data && data.length > 0) && (
+              <Link href="/colonia-admin/nova"><Button><Plus className="h-4 w-4" /> Criar a primeira temporada</Button></Link>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -122,6 +135,7 @@ export default function ColoniaCampanhasPage() {
 function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void }) {
   const ativa = c.status === 'ATIVA';
   const pct = c.totalVagas > 0 ? Math.round((c.ocupadas / c.totalVagas) * 100) : 0;
+  const intervalo = intervaloDaTemporada(c.inicio, c.fim);
 
   return (
     <Card className="flex flex-col">
@@ -129,7 +143,9 @@ function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="break-words font-semibold leading-tight">{c.nome}</h3>
-            <p className="text-xs text-muted-foreground">{c.totalLotes} lote(s) · {c.ano}</p>
+            <p className="text-xs text-muted-foreground">
+              {c.totalLotes} {c.totalLotes === 1 ? 'lote' : 'lotes'} · {c.ano}
+            </p>
           </div>
           {ativa ? (
             <Badge className="shrink-0 bg-brand-50 text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">Aberta</Badge>
@@ -137,6 +153,14 @@ function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void
             <Badge className="shrink-0 bg-muted text-muted-foreground">Fechada</Badge>
           )}
         </div>
+
+        {/* Quando e onde — para reconhecer a temporada sem abrir */}
+        {(intervalo || c.localCidade) && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {intervalo && <span className="inline-flex items-center gap-1"><CalendarRange className="h-3.5 w-3.5" /> {intervalo}</span>}
+            {c.localCidade && <span className="inline-flex min-w-0 items-center gap-1"><MapPin className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{c.localCidade}</span></span>}
+          </div>
+        )}
 
         {/* Link público */}
         <div className="flex items-center gap-1.5">

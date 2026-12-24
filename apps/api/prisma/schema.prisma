@@ -1270,7 +1270,8 @@ model ImportacaoLinha {
 
 // ============================================================================
 // COLÔNIA DE FÉRIAS — Reservas
-// Inventário fixo de 6 quartos; temporadas com 5 lotes de 48h.
+// Temporada = períodos (lotes) × acomodações, configurados pela tela desde
+// 23/12/2026. Julho de 2026 foi o primeiro desenho: 5 lotes de 2 noites × 6 quartos.
 // Dados pessoais tratados conforme a LGPD (Lei nº 13.709/2018): consentimento
 // registrado (aceite + data + IP + versão do termo) e suporte a anonimização.
 // ============================================================================
@@ -1286,8 +1287,8 @@ enum ClimatizacaoQuarto {
 }
 
 enum ModoReservaQuarto {
-  RESERVA_DIRETA // quartos 1-5: reserva direta pelo associado
-  SORTEIO_OU_MANUAL // quarto 6: só por sorteio ou alocação manual da diretoria
+  RESERVA_DIRETA // reserva direta pelo associado (em julho/2026: quartos 1-5)
+  SORTEIO_OU_MANUAL // só por sorteio ou alocação manual da diretoria (em julho/2026: quarto 6)
 }
 
 enum FormacaoColonia {
@@ -1309,7 +1310,7 @@ enum StatusReserva {
 
 enum StatusSorteioInscricao {
   INSCRITO // na fila
-  SORTEADO // ganhou o quarto 6
+  SORTEADO // ganhou a vaga do sorteio
   NAO_SORTEADO // fila encerrada sem ser sorteado
   CANCELADO
 }
@@ -1327,6 +1328,26 @@ model ColoniaTemporada {
   createdAt   DateTime        @default(now()) @map("created_at")
   updatedAt   DateTime        @updatedAt @map("updated_at")
 
+  /// A TEMPORADA SE CONFIGURA PELA TELA (23/12/2026).
+  ///
+  /// Até aqui o lugar, a foto, as praias, o mapa e a estrutura do quarto
+  /// estavam escritos no código da página pública — a temporada seguinte só
+  /// sairia com programador. Tudo opcional: o contêiner antigo não conhece
+  /// estas colunas e continua inserindo durante a janela de troca.
+  localNome      String? @map("local_nome") // "Colônia de Férias do SENATEPI" (vazio → nome padrão)
+  localCidade    String? @map("local_cidade") // "Luís Correia · PI"
+  /// Um destaque por linha ("A 200 metros da Praia de Atalaia").
+  localDestaques String? @map("local_destaques")
+  localMapaUrl   String? @map("local_mapa_url") // só http(s) — vira link na página pública
+  /// Chave da foto no storage OU caminho de arquivo estático do web ("/lc.png",
+  /// a foto da temporada de julho de 2026). Só o servidor grava este campo.
+  localFoto      String? @map("local_foto")
+  /// Como a temporada chama a acomodação: "Quarto", "Chalé" ou "Apartamento"
+  /// (vazio → "Quarto"). É da TEMPORADA: julho de 2026 foram quartos.
+  unidadeNome    String? @map("unidade_nome")
+  /// O que tem em cada acomodação ("2 camas de casal, 1 de solteiro…").
+  estruturaUnidade String? @map("estrutura_unidade")
+
   lotes             ColoniaLote[]
   reservas          ColoniaReserva[]
   inscricoesSorteio ColoniaSorteioInscricao[]
@@ -1335,11 +1356,12 @@ model ColoniaTemporada {
   @@map("colonia_temporadas")
 }
 
-/// Lote = período de 48h dentro de uma temporada (5 por temporada).
+/// Lote = um período da temporada (check-in → check-out). Quantos e quais
+/// datas, a diretoria configura na tela.
 model ColoniaLote {
   id          String   @id @default(uuid())
   temporadaId String   @map("temporada_id")
-  numero      Int // 1..5
+  numero      Int // 1..N, em ordem de data
   dataInicio  DateTime @map("data_inicio")
   dataFim     DateTime @map("data_fim")
   createdAt   DateTime @default(now()) @map("created_at")
@@ -1354,13 +1376,14 @@ model ColoniaLote {
   @@map("colonia_lotes")
 }
 
-/// Inventário fixo de 6 quartos POR LOTE.
-/// 1-3: Ar-condicionado / reserva direta · 4-5: Ventilador / reserva direta ·
-/// 6: Ventilador / exclusivo sorteio ou alocação manual.
+/// Acomodação (quarto, chalé…) POR LOTE — a mesma lista em todos os lotes da
+/// temporada, identificada pelo `numero`. Quais são, com ar ou ventilador, de
+/// reserva direta ou de sorteio, a diretoria configura na tela. Julho de 2026:
+/// 1-3 ar / direta · 4-5 ventilador / direta · 6 ventilador / sorteio.
 model ColoniaQuarto {
   id           String             @id @default(uuid())
   loteId       String             @map("lote_id")
-  numero       Int // 1..6
+  numero       Int // 1..N — o mesmo número em todos os lotes
   climatizacao ClimatizacaoQuarto
   modoReserva  ModoReservaQuarto  @map("modo_reserva")
   ativo        Boolean            @default(true)
@@ -1435,7 +1458,7 @@ model ColoniaReserva {
   @@map("colonia_reservas")
 }
 
-/// Fila de sorteio do quarto 6 de um lote. Guarda os mesmos dados de checkout
+/// Fila de sorteio das vagas de sorteio de um lote. Guarda os mesmos dados de checkout
 /// para virar reserva ao ser sorteado. CPF único (ativo) por temporada.
 model ColoniaSorteioInscricao {
   id              String                 @id @default(uuid())

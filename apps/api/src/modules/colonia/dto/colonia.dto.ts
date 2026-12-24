@@ -70,7 +70,7 @@ export class AlocacaoManualDto extends CheckoutDto {
   @ApiPropertyOptional({ example: '1990-05-20', description: 'Data de nascimento (ISO 8601).' })
   @IsOptional() @IsDataNascimento() dataNascimento?: string;
   @ApiProperty() @IsString() loteId: string;
-  @ApiPropertyOptional({ description: 'Quarto a alocar (padrão: quarto 6)' })
+  @ApiPropertyOptional({ description: 'Acomodação a alocar (padrão: a primeira vaga de sorteio livre do período).' })
   @IsOptional() @IsString() quartoId?: string;
 }
 

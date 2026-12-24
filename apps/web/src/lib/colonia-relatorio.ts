@@ -10,8 +10,9 @@ const slug = (s: string) => s.replace(/\s+/g, '-').replace(/[^\w-]/g, '').toLowe
 function origemLabel(o: Ocupante): string {
   return o.alocacaoManual ? 'Manual' : o.origem === 'SORTEIO' ? 'Sorteio' : 'Direta';
 }
-function quartoLabel(o: Ocupante): string {
-  return `Q${o.quartoNumero} · ${o.climatizacao === 'AR_CONDICIONADO' ? 'Ar' : 'Ventilador'}`;
+/** "Chalé 3 · Ar" — a acomodação é da temporada (julho: "Quarto 6 · Ventilador"). */
+function quartoLabel(o: Ocupante, unidade: string): string {
+  return `${unidade} ${o.quartoNumero} · ${o.climatizacao === 'AR_CONDICIONADO' ? 'Ar' : 'Ventilador'}`;
 }
 
 interface OpcoesRelatorio {
@@ -63,7 +64,7 @@ async function construir(opts: OpcoesRelatorio): Promise<void> {
 }
 
 /** Relatório completo: todos os hóspedes de todos os lotes da campanha. */
-export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePainel[]): Promise<void> {
+export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePainel[], unidade = 'Quarto'): Promise<void> {
   let total = 0;
   const body: any[] = [];
   lotes.forEach((l) => {
@@ -71,7 +72,7 @@ export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePai
       total += 1;
       body.push([
         String(l.lote.numero),
-        quartoLabel(o),
+        quartoLabel(o, unidade),
         o.nomeCompleto,
         mascaraCpf(o.cpf),
         o.coren ?? '—',
@@ -86,16 +87,16 @@ export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePai
     titulo: 'Relatório de Hóspedes',
     subtitulo: campanha,
     totalLabel: `Total de hóspedes: ${total}`,
-    head: ['Lote', 'Quarto', 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
+    head: ['Lote', unidade, 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
     body,
     arquivo: `relatorio-colonia-${slug(campanha)}.pdf`,
   });
 }
 
 /** Relatório de um lote específico (ideal para a conferência física no check-in). */
-export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel): Promise<void> {
+export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel, unidade = 'Quarto'): Promise<void> {
   const body = lote.ocupacao.map((o) => [
-    quartoLabel(o),
+    quartoLabel(o, unidade),
     o.nomeCompleto,
     mascaraCpf(o.cpf),
     o.coren ?? '—',
@@ -108,7 +109,7 @@ export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel):
     titulo: `Relatório do Lote ${lote.lote.numero}`,
     subtitulo: `${campanha} — Lote ${lote.lote.numero}: ${formatarDataHoraLote(lote.lote.dataInicio)} → ${formatarDataHoraLote(lote.lote.dataFim)}`,
     totalLabel: `Hóspedes no lote: ${lote.ocupacao.length}`,
-    head: ['Quarto', 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
+    head: [unidade, 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
     body,
     arquivo: `relatorio-colonia-lote-${lote.lote.numero}.pdf`,
   });

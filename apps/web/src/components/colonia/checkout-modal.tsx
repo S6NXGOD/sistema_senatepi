@@ -12,10 +12,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
-  FORMACAO_OPCOES, SUFIXO_COREN, ESTRUTURA_QUARTO, AVISO_LEGAL_RESERVA, LABEL_CLIMATIZACAO,
-  Climatizacao, formatarDataHoraLote, mascaraCpf, mascaraTelefone, montarCoren,
+  FORMACAO_OPCOES, SUFIXO_COREN, AVISO_LEGAL_RESERVA, fraseDaEstrutura, rotuloCategoria,
+  ApresentacaoTemporada, Climatizacao, formatarDataHoraLote, mascaraCpf, mascaraTelefone, montarCoren,
   postReservaDireta, postSorteio, soDigitos,
 } from '@/lib/colonia';
+import { nomeDaAcomodacao, rotuloClimatizacao } from '@/lib/colonia-temporada';
 import { gerarComprovantePdf, montarTextoCompartilhamento, AVISO_APRESENTAR, ComprovanteInfo } from '@/lib/colonia-comprovante';
 
 export type TipoCheckout = 'AR' | 'VENTILADOR' | 'SORTEIO';
@@ -40,11 +41,12 @@ const schema = z.object({
 });
 type FormData = z.infer<typeof schema>;
 
-const CABECALHO: Record<TipoCheckout, { titulo: string; icon: any; cor: string }> = {
-  AR: { titulo: 'Reserva — Quarto com Ar-Condicionado', icon: Snowflake, cor: 'text-sky-600 dark:text-sky-400' },
-  VENTILADOR: { titulo: 'Reserva — Quarto com Ventilador', icon: Fan, cor: 'text-brand-600 dark:text-brand-400' },
-  SORTEIO: { titulo: 'Inscrição no Sorteio — Quarto com Ventilador', icon: Ticket, cor: 'text-amber-600 dark:text-amber-400' },
-};
+/** O cabeçalho diz a acomodação da TEMPORADA ("Reserva — Chalé com Ar-condicionado"). */
+function cabecalho(tipo: TipoCheckout, unidade: string, vagaDoSorteio?: string | null): { titulo: string; icon: any; cor: string } {
+  if (tipo === 'AR') return { titulo: `Reserva — ${rotuloCategoria('AR_CONDICIONADO', unidade)}`, icon: Snowflake, cor: 'text-sky-600 dark:text-sky-400' };
+  if (tipo === 'VENTILADOR') return { titulo: `Reserva — ${rotuloCategoria('VENTILADOR', unidade)}`, icon: Fan, cor: 'text-brand-600 dark:text-brand-400' };
+  return { titulo: `Inscrição no Sorteio${vagaDoSorteio ? ` — ${vagaDoSorteio}` : ''}`, icon: Ticket, cor: 'text-amber-600 dark:text-amber-400' };
+}
 
 export interface LoteCheckout {
   id: string;
@@ -56,6 +58,8 @@ export interface LoteCheckout {
 export function CheckoutModal({
   slug,
   campanha,
+  temporada,
+  vagaDoSorteio,
   lote,
   tipo,
   quarto,
@@ -64,6 +68,10 @@ export function CheckoutModal({
 }: {
   slug: string;
   campanha: string;
+  /** Acomodação, estrutura e lugar da temporada (comprovante e textos). */
+  temporada?: ApresentacaoTemporada;
+  /** "Chalé 6 (Ventilador)" — a vaga de quem entra na fila do sorteio. */
+  vagaDoSorteio?: string | null;
   lote: LoteCheckout;
   tipo: TipoCheckout;
   quarto?: { id: string; numero: number; climatizacao: Climatizacao };
@@ -80,7 +88,9 @@ export function CheckoutModal({
   });
   const formacaoAtual = watch('formacao');
 
-  const cab = CABECALHO[tipo];
+  const unidade = temporada?.unidadeNome || 'Quarto';
+  const estrutura = fraseDaEstrutura(temporada);
+  const cab = cabecalho(tipo, unidade, vagaDoSorteio);
   const Icon = cab.icon;
 
   async function onSubmit(d: FormData) {
@@ -116,6 +126,12 @@ export function CheckoutModal({
         dataFim: lote.dataFim,
         quartoNumero: tipo === 'SORTEIO' ? undefined : quarto?.numero,
         climatizacao: tipo === 'SORTEIO' ? undefined : quarto?.climatizacao,
+        unidadeNome: unidade,
+        estrutura: temporada?.estrutura,
+        vagaDoSorteio,
+        local: temporada?.local
+          ? { nome: temporada.local.nome, cidade: temporada.local.cidade, mapaUrl: temporada.local.mapaUrl }
+          : null,
       });
       onReservado();
     } catch (e: any) {
@@ -180,9 +196,11 @@ export function CheckoutModal({
                   <span className="flex items-center gap-1.5"><CalendarCheck2 className="h-4 w-4 text-brand-600 dark:text-brand-400" /> {formatarDataHoraLote(lote.dataInicio)}</span>
                   <span className="flex items-center gap-1.5"><CalendarX2 className="h-4 w-4 text-brand-600 dark:text-brand-400" /> {formatarDataHoraLote(lote.dataFim)}</span>
                 </div>
-                <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
-                  <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {ESTRUTURA_QUARTO}
-                </p>
+                {estrutura && (
+                  <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
+                    <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {estrutura}
+                  </p>
+                )}
               </div>
 
               <Campo label="Nome completo *" erro={errors.nomeCompleto?.message}>
@@ -316,16 +334,24 @@ function SucessoView({
             <span className="text-right font-medium">{formatarDataHoraLote(info.dataFim)}</span>
           </div>
           <div className="flex items-center justify-between gap-2 border-t pt-2">
-            <span className="text-muted-foreground">Quarto</span>
+            <span className="text-muted-foreground">{info.unidadeNome || 'Quarto'}</span>
             <span className="text-right font-semibold">
               {sorteio || !info.climatizacao
-                ? 'Quarto 6 (Ventilador) — por sorteio'
-                : `Quarto ${info.quartoNumero} — ${LABEL_CLIMATIZACAO[info.climatizacao]}`}
+                ? `${info.vagaDoSorteio ?? 'Vaga do sorteio'} — por sorteio`
+                : `${nomeDaAcomodacao(info.unidadeNome, info.quartoNumero)} — ${rotuloClimatizacao(info.climatizacao)}`}
             </span>
           </div>
-          <p className="flex items-start gap-1.5 border-t pt-2 text-xs text-muted-foreground">
-            <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {ESTRUTURA_QUARTO}
-          </p>
+          {info.local && (
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-muted-foreground">Local</span>
+              <span className="text-right font-medium">{[info.local.nome, info.local.cidade].filter(Boolean).join(' — ')}</span>
+            </div>
+          )}
+          {fraseDaEstrutura({ unidadeNome: info.unidadeNome, estrutura: info.estrutura }) && (
+            <p className="flex items-start gap-1.5 border-t pt-2 text-xs text-muted-foreground">
+              <BedDouble className="mt-0.5 h-4 w-4 shrink-0" /> {fraseDaEstrutura({ unidadeNome: info.unidadeNome, estrutura: info.estrutura })}
+            </p>
+          )}
         </div>
 
         {/* Destaque: baixe e apresente na chegada */}

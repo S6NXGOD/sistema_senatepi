@@ -17,17 +17,23 @@ type Fase = 'pre' | 'processando' | 'resultado';
 const SUSPENSE_MS = 3600; // duração mínima do suspense (bom para gravação)
 
 /**
- * Modal do Sorteio Auditável do Quarto 6.
+ * Modal do Sorteio Auditável das vagas de sorteio do lote (julho de 2026: o
+ * quarto 6; desde 23/12/2026, quantas a temporada tiver).
  * - Mascaramento LGPD por padrão (Modo Apresentação) com toggle p/ Modo Interno.
  * - 3 estados: pré-sorteio, suspense e resultado com selo de auditoria (hash).
  */
 export function DrawModal({
+  titulo = 'Sorteio',
+  unidade = 'Quarto',
   lote,
   inscritos,
   onRealizar,
   onClose,
   onSucesso,
 }: {
+  /** "Sorteio do Chalé 6 (Ventilador)" / "Sorteio de 2 chalés". */
+  titulo?: string;
+  unidade?: string;
   lote: { numero: number; dataInicio: string; dataFim: string };
   inscritos: InscritoSorteio[];
   onRealizar: () => Promise<ResultadoSorteio>;
@@ -91,7 +97,7 @@ export function DrawModal({
               <Ticket className="h-6 w-6 text-amber-600 dark:text-amber-400" />
             </div>
             <div>
-              <h3 className="font-semibold leading-tight">Sorteio Auditável — Quarto 6 (Ventilador)</h3>
+              <h3 className="font-semibold leading-tight">{titulo} · auditável</h3>
               <p className="text-xs text-muted-foreground">
                 Lote {lote.numero} · {formatarDataHoraLote(lote.dataInicio)} → {formatarDataHoraLote(lote.dataFim)}
               </p>
@@ -190,22 +196,27 @@ export function DrawModal({
           {/* ---- Estado 3: resultado auditável ---- */}
           {fase === 'resultado' && resultado && (
             <div className="space-y-4 p-5">
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ type: 'spring', stiffness: 220, damping: 18 }}
-                className="rounded-xl border-2 border-brand-600 bg-brand-50 p-4 dark:bg-brand-900/20"
-              >
-                <div className="flex items-center gap-2 text-brand-800 dark:text-brand-400">
-                  <Trophy className="h-5 w-5" />
-                  <span className="text-xs font-bold uppercase tracking-wide">Contemplado(a)</span>
-                </div>
-                <p className="mt-1.5 text-xl font-bold">{nome(resultado.vencedor.nomeCompleto)}</p>
-                <p className="text-sm text-muted-foreground">
-                  {cpf(resultado.vencedor.cpf)} · {FORMACAO_LABEL[resultado.vencedor.formacao]}
-                  {resultado.vencedor.coren ? ` · ${coren(resultado.vencedor.coren)}` : ''}
-                </p>
-              </motion.div>
+              {(resultado.vencedores?.length ? resultado.vencedores : [resultado.vencedor]).map((v, i, todos) => (
+                <motion.div
+                  key={v.reservaId}
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 220, damping: 18, delay: i * 0.25 }}
+                  className="rounded-xl border-2 border-brand-600 bg-brand-50 p-4 dark:bg-brand-900/20"
+                >
+                  <div className="flex items-center gap-2 text-brand-800 dark:text-brand-400">
+                    <Trophy className="h-5 w-5" />
+                    <span className="text-xs font-bold uppercase tracking-wide">
+                      Contemplado(a){todos.length > 1 && v.quartoNumero ? ` · ${unidade} ${v.quartoNumero}` : ''}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xl font-bold">{nome(v.nomeCompleto)}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {cpf(v.cpf)} · {FORMACAO_LABEL[v.formacao]}
+                    {v.coren ? ` · ${coren(v.coren)}` : ''}
+                  </p>
+                </motion.div>
+              ))}
 
               {resultado.suplentes.length > 0 && (
                 <div>

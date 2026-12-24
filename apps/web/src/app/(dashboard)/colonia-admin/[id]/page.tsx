@@ -9,6 +9,7 @@ import {
   Loader2, Download, Snowflake, Fan, Ban, UserPlus, Ticket,
   AlertTriangle, X, CheckCircle2, ArrowLeft, ExternalLink, Eye, FileText, FileDown,
   ChevronDown, Mail, Phone, MapPin, Table2, UserCog, CalendarClock, Save, Clock, Users,
+  Settings2, CalendarRange, BedDouble,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
@@ -20,10 +21,16 @@ import { baixarArquivo } from '@/lib/pdf';
 import {
   getPainelAdmin, setStatusTemporada, cancelarReserva, executarSorteio,
   definirDataSorteio,
-  formatarPeriodoLote, formatarDataHoraLote, FORMACAO_LABEL, LABEL_CLIMATIZACAO, mascaraCpf,
+  formatarPeriodoLote, formatarDataHoraLote, FORMACAO_LABEL, mascaraCpf,
   AVISO_NOSHOW_24H, prazoCancelamento24h,
   LotePainel, Ocupante, TemporadaResumo, FormacaoColonia,
 } from '@/lib/colonia';
+import {
+  intervaloDaTemporada, nomeDaAcomodacao, noitesEntre, resumoDasUnidades, rotuloClimatizacao,
+  rotuloNoites, tituloDoSorteio, vagasDeSorteio,
+} from '@/lib/colonia-temporada';
+import { useAuth } from '@/lib/auth';
+import { podeEditar } from '@/lib/permissoes';
 import { gerarComprovantePdf, ComprovanteInfo } from '@/lib/colonia-comprovante';
 import { gerarRelatorioCompletoPdf, gerarRelatorioLotePdf } from '@/lib/colonia-relatorio';
 import { AlocarManualModal } from '@/components/colonia/alocar-manual-modal';
@@ -74,14 +81,28 @@ export default function ColoniaGestaoPage() {
   };
 
   const t = data?.temporada;
+  const { user } = useAuth();
+  const pode = podeEditar(user?.role, user?.permissoes, 'colonia');
+  const unidade = t?.unidadeNome || 'Quarto';
+  // As vagas de sorteio da temporada (julho: o quarto 6) — nenhuma, nada de sorteio na tela.
+  const vagas = vagasDeSorteio((data?.lotes ?? []).flatMap((l) => l.quartos));
+  const tituloSorteio = tituloDoSorteio(vagas, unidade);
 
   const toggle = useMutation({
     mutationFn: (novo: 'ATIVA' | 'INATIVA') => setStatusTemporada(t!.id, novo),
-    onSuccess: (_, novo) => {
-      toast.success(novo === 'ATIVA' ? 'Link público ativado — recebendo reservas' : 'Link público desativado');
+    onSuccess: (r, novo) => {
+      const fechadas = r?.fechadas ?? [];
+      toast.success(
+        novo === 'ATIVA'
+          ? `Link público ativado — recebendo reservas.${fechadas.length ? ` "${fechadas.join('", "')}" foi fechada: só uma temporada fica aberta.` : ''}`
+          : 'Link público desativado',
+      );
       invalidar();
     },
-    onError: () => toast.error('Não foi possível alterar o status'),
+    onError: (e: any) => {
+      const msg = e?.response?.data?.message;
+      toast.error((Array.isArray(msg) ? msg[0] : msg) ?? 'Não foi possível alterar o status');
+    },
   });
 
   const cancelar = useMutation({
@@ -104,15 +125,27 @@ export default function ColoniaGestaoPage() {
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho + navegação de volta */}
-      <div className="flex items-center gap-3">
+      {/* Cabeçalho + navegação de volta + configurar/prévia */}
+      <div className="flex flex-wrap items-center gap-3">
         <Link href="/colonia-admin">
           <Button variant="ghost" size="icon" aria-label="Voltar às campanhas" title="Voltar"><ArrowLeft className="h-5 w-5" /></Button>
         </Link>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <Link href="/colonia-admin" className="text-xs text-muted-foreground hover:underline">Campanhas</Link>
           <h2 className="truncate text-2xl font-bold">{t ? t.nome : 'Colônia de Férias'}</h2>
         </div>
+        {t && (
+          <div className="flex w-full gap-2 sm:w-auto">
+            <a href={`/colonia/previa/${t.id}`} target="_blank" rel="noopener noreferrer" className="flex-1 sm:flex-none">
+              <Button variant="outline" className="w-full"><Eye className="h-4 w-4" /> Prévia</Button>
+            </a>
+            {pode && (
+              <Link href={`/colonia-admin/${t.id}/configurar`} className="flex-1 sm:flex-none">
+                <Button variant="outline" className="w-full"><Settings2 className="h-4 w-4" /> Configurar</Button>
+              </Link>
+            )}
+          </div>
+        )}
       </div>
 
       {isLoading && (
@@ -162,12 +195,15 @@ export default function ColoniaGestaoPage() {
                   </a>
                 </div>
               </div>
-              <ExportarMenu temporadaId={t.id} campanha={t.nome} lotes={data!.lotes} />
+              <ExportarMenu temporadaId={t.id} campanha={t.nome} lotes={data!.lotes} unidade={unidade} />
             </CardContent>
           </Card>
 
-          {/* Agenda do sorteio público (data/hora anunciada aos inscritos) */}
-          <SorteioAgendaCard temporada={t} onSalvar={invalidar} />
+          {/* Onde, quando e quais acomodações — o que a página pública mostra */}
+          <ResumoDaTemporada temporada={t} lotes={data!.lotes} pode={pode} />
+
+          {/* Agenda do sorteio público (data/hora anunciada aos inscritos) — só se a temporada tem sorteio */}
+          {tituloSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
 
           {/* Aviso global: prazo de cancelamento (Termo de No-Show) */}
           <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200">
@@ -176,8 +212,20 @@ export default function ColoniaGestaoPage() {
           </div>
 
           {/* Lotes */}
+          {data!.lotes.length === 0 && (
+            <Card>
+              <CardContent className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
+                Esta temporada ainda não tem lotes.
+                {pode && (
+                  <Link href={`/colonia-admin/${t.id}/configurar`}>
+                    <Button><Settings2 className="h-4 w-4" /> Configurar lotes e {unidade.toLowerCase()}s</Button>
+                  </Link>
+                )}
+              </CardContent>
+            </Card>
+          )}
           {data!.lotes.map((l) => (
-            <LoteAdmin key={l.lote.id} l={l}
+            <LoteAdmin key={l.lote.id} l={l} unidade={unidade} tituloSorteio={tituloSorteio}
               onCancelar={(oc) => setConfirmar(oc)}
               onDetalhes={(oc) => setDetalhe({ ocupante: oc, lote: l.lote, campanha: t.nome })}
               onDetalheParticipante={setParticipante}
@@ -191,7 +239,7 @@ export default function ColoniaGestaoPage() {
 
       {/* Modal alocação manual (autocomplete /api/admin/filiados/buscar) */}
       {alocar && (
-        <AlocarManualModal loteId={alocar.loteId} loteNumero={alocar.numero} quartos={alocar.quartos} sorteioInscritos={alocar.sorteioInscritos}
+        <AlocarManualModal loteId={alocar.loteId} loteNumero={alocar.numero} quartos={alocar.quartos} sorteioInscritos={alocar.sorteioInscritos} unidade={unidade}
           onClose={() => setAlocar(null)} onSuccess={() => { setAlocar(null); invalidar(); }} />
       )}
 
@@ -204,8 +252,8 @@ export default function ColoniaGestaoPage() {
               <h3 className="font-bold">Cancelar reserva</h3>
             </div>
             <p className="text-sm text-muted-foreground">
-              Cancelar a reserva de <strong>{confirmar.nomeCompleto}</strong> (Quarto {confirmar.quartoNumero} —{' '}
-              {confirmar.climatizacao === 'AR_CONDICIONADO' ? 'Ar-condicionado' : 'Ventilador'}). A vaga voltará a ficar
+              Cancelar a reserva de <strong>{confirmar.nomeCompleto}</strong> ({nomeDaAcomodacao(unidade, confirmar.quartoNumero)} —{' '}
+              {rotuloClimatizacao(confirmar.climatizacao)}). A vaga voltará a ficar
               <strong> disponível ao público na mesma categoria</strong> imediatamente.
             </p>
             <div className="mt-5 flex justify-end gap-2">
@@ -221,6 +269,8 @@ export default function ColoniaGestaoPage() {
       {/* Sorteio Auditável (modal com mascaramento LGPD + suspense + selo) */}
       {sorteioModal && (
         <DrawModal
+          titulo={tituloSorteio ?? 'Sorteio'}
+          unidade={unidade}
           lote={sorteioModal.lote}
           inscritos={sorteioModal.inscritos}
           onRealizar={() => executarSorteio(sorteioModal.lote.id)}
@@ -235,6 +285,7 @@ export default function ColoniaGestaoPage() {
           ocupante={detalhe.ocupante}
           lote={detalhe.lote}
           campanha={detalhe.campanha}
+          temporada={t!}
           onSincronizar={onSincronizar}
           onClose={() => setDetalhe(null)}
         />
@@ -306,8 +357,10 @@ function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onO
   );
 }
 
-function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar }: {
+function LoteAdmin({ l, unidade, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar }: {
   l: LotePainel;
+  unidade: string;
+  tituloSorteio: string | null;
   onCancelar: (oc: Ocupante) => void;
   onDetalhes: (oc: Ocupante) => void;
   onDetalheParticipante: (p: ParticipanteDetalhe) => void;
@@ -315,7 +368,9 @@ function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar,
   onAbrirSorteio: () => void;
   onSincronizar: (arg: SyncArg) => void;
 }) {
-  const q6Ocupado = l.quartos.find((q) => q.numero === 6)?.ocupado;
+  // As vagas de sorteio DESTE lote todas ocupadas? (julho: "o quarto 6 já ocupado").
+  const vagasSorteio = l.quartos.filter((q) => q.modoReserva === 'SORTEIO_OU_MANUAL');
+  const sorteioCheio = vagasSorteio.length > 0 && vagasSorteio.every((q) => q.ocupado);
   const temQuartoLivre = l.quartos.some((q) => !q.ocupado);
   return (
     <Card>
@@ -326,7 +381,9 @@ function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar,
             {l.esgotado && <Badge className="bg-muted text-muted-foreground">Esgotado</Badge>}
             {l.sorteioHabilitado && <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Sorteio aberto</Badge>}
           </CardTitle>
-          <p className="text-xs text-muted-foreground">{formatarPeriodoLote(l.lote.dataInicio, l.lote.dataFim)}</p>
+          <p className="text-xs text-muted-foreground">
+            {formatarPeriodoLote(l.lote.dataInicio, l.lote.dataFim)} · {rotuloNoites(noitesEntre(l.lote.dataInicio, l.lote.dataFim))}
+          </p>
         </div>
         {temQuartoLivre && (
           <Button size="sm" variant="outline" onClick={onAlocar}><UserPlus className="h-4 w-4" /> Alocar Manualmente</Button>
@@ -347,23 +404,26 @@ function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar,
                 onCancelar={() => onCancelar(o)}
                 onDetalhes={() => onDetalhes(o)}
                 onSincronizar={onSincronizar}
+                unidade={unidade}
               />
             ))}
           </div>
         )}
 
         {/* Sorteio */}
-        {(l.inscritos.length > 0 || l.sorteioHabilitado) && (
+        {tituloSorteio && (l.inscritos.length > 0 || l.sorteioHabilitado) && (
           <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900/40 dark:bg-amber-950/10">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-300"><Ticket className="h-4 w-4" /> Sorteio — Quarto 6 (Ventilador)</p>
-              <Button size="sm" className="bg-amber-500 text-white hover:bg-amber-600" disabled={l.inscritos.length === 0 || q6Ocupado}
+              <p className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-300"><Ticket className="h-4 w-4" /> {tituloSorteio}</p>
+              <Button size="sm" className="bg-amber-500 text-white hover:bg-amber-600" disabled={l.inscritos.length === 0 || sorteioCheio}
                 onClick={onAbrirSorteio}>
                 <Ticket className="h-4 w-4" /> Abrir Sorteio Auditável
               </Button>
             </div>
-            {q6Ocupado ? (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground"><CheckCircle2 className="h-4 w-4" /> Quarto 6 já ocupado.</p>
+            {sorteioCheio ? (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <CheckCircle2 className="h-4 w-4" /> {vagasSorteio.length === 1 ? `${nomeDaAcomodacao(unidade, vagasSorteio[0].numero)} já ocupado.` : 'Vagas do sorteio já ocupadas.'}
+              </p>
             ) : l.inscritos.length === 0 ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground"><AlertTriangle className="h-4 w-4" /> Sorteio aberto, aguardando inscritos.</p>
             ) : (
@@ -376,7 +436,7 @@ function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar,
                     <BotaoSync tipo="inscricao" id={i.id} filiadoId={i.filiadoId} filiadoCandidatos={i.filiadoCandidatos} sincronizadoEm={i.sincronizadoEm} onOpen={onSincronizar} compact />
                     <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" title="Ver detalhes"
                       onClick={() => onDetalheParticipante({
-                        id: i.id, titulo: 'Inscrito no sorteio — Quarto 6 (Ventilador)',
+                        id: i.id, titulo: `Inscrito no ${(tituloSorteio ?? 'sorteio').replace(/^Sorteio/, 'sorteio')}`,
                         nomeCompleto: i.nomeCompleto, cpf: i.cpf, coren: i.coren, formacao: i.formacao,
                         telefone: i.telefone, email: i.email, localTrabalho1: i.localTrabalho1, localTrabalho2: i.localTrabalho2,
                         cidade: i.cidade, estado: i.estado, createdAt: i.createdAt,
@@ -425,8 +485,9 @@ function LoteAdmin({ l, onCancelar, onDetalhes, onDetalheParticipante, onAlocar,
 }
 
 /** Card de um hóspede/ocupante do lote (substitui a antiga tabela horizontal). */
-function OcupanteCard({ o, onCancelar, onDetalhes, onSincronizar }: {
+function OcupanteCard({ o, unidade, onCancelar, onDetalhes, onSincronizar }: {
   o: Ocupante;
+  unidade: string;
   onCancelar: () => void;
   onDetalhes: () => void;
   onSincronizar: (arg: SyncArg) => void;
@@ -442,8 +503,8 @@ function OcupanteCard({ o, onCancelar, onDetalhes, onSincronizar }: {
             ? <Snowflake className="h-5 w-5 shrink-0 text-sky-600 dark:text-sky-400" />
             : <Fan className="h-5 w-5 shrink-0 text-brand-600 dark:text-brand-400" />}
           <div className="min-w-0 leading-tight">
-            <div className="font-semibold">Quarto {o.quartoNumero}</div>
-            <div className="text-xs text-muted-foreground">{ar ? 'Ar-condicionado' : 'Ventilador'}</div>
+            <div className="font-semibold">{nomeDaAcomodacao(unidade, o.quartoNumero)}</div>
+            <div className="text-xs text-muted-foreground">{rotuloClimatizacao(o.climatizacao)}</div>
           </div>
         </div>
         <Badge className={
@@ -550,7 +611,7 @@ function ParticipanteModal({ p, onSincronizar, onClose }: {
 // Menu de exportação: CSV + Relatório Completo (PDF) + Relatório por Lote (PDF)
 // ---------------------------------------------------------------------------
 
-function ExportarMenu({ temporadaId, campanha, lotes }: { temporadaId: string; campanha: string; lotes: LotePainel[] }) {
+function ExportarMenu({ temporadaId, campanha, lotes, unidade }: { temporadaId: string; campanha: string; lotes: LotePainel[]; unidade: string }) {
   const [aberto, setAberto] = useState(false);
   const [picker, setPicker] = useState(false);
   const [gerando, setGerando] = useState(false);
@@ -592,7 +653,7 @@ function ExportarMenu({ temporadaId, campanha, lotes }: { temporadaId: string; c
           </button>
           <button
             className={itemCls}
-            onClick={() => { setAberto(false); comGerando(() => gerarRelatorioCompletoPdf(campanha, lotes)); }}
+            onClick={() => { setAberto(false); comGerando(() => gerarRelatorioCompletoPdf(campanha, lotes, unidade)); }}
           >
             <FileText className="h-4 w-4 text-brand-700 dark:text-brand-400" /> Baixar Relatório Completo (PDF)
           </button>
@@ -619,7 +680,7 @@ function ExportarMenu({ temporadaId, campanha, lotes }: { temporadaId: string; c
                 <button
                   key={l.lote.id}
                   className="flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm transition-colors hover:border-brand-600 hover:bg-muted"
-                  onClick={() => { setPicker(false); comGerando(() => gerarRelatorioLotePdf(campanha, l)); }}
+                  onClick={() => { setPicker(false); comGerando(() => gerarRelatorioLotePdf(campanha, l, unidade)); }}
                 >
                   <span className="font-medium">Lote {l.lote.numero}</span>
                   <span className="text-xs text-muted-foreground">{l.ocupacao.length} hóspede(s)</span>
@@ -637,10 +698,11 @@ function ExportarMenu({ temporadaId, campanha, lotes }: { temporadaId: string; c
 // Detalhes do hóspede + emissão do comprovante (mesmo PDF do fluxo público)
 // ---------------------------------------------------------------------------
 
-function DetalheModal({ ocupante: o, lote, campanha, onSincronizar, onClose }: {
+function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, onClose }: {
   ocupante: Ocupante;
   lote: LotePainel['lote'];
   campanha: string;
+  temporada: TemporadaResumo;
   onSincronizar: (arg: SyncArg) => void;
   onClose: () => void;
 }) {
@@ -662,6 +724,11 @@ function DetalheModal({ ocupante: o, lote, campanha, onSincronizar, onClose }: {
         dataFim: lote.dataFim,
         quartoNumero: o.quartoNumero,
         climatizacao: o.climatizacao,
+        unidadeNome: temporada.unidadeNome,
+        estrutura: temporada.estrutura,
+        local: temporada.local
+          ? { nome: temporada.local.nome, cidade: temporada.local.cidade, mapaUrl: temporada.local.mapaUrl }
+          : null,
       };
       await gerarComprovantePdf(info);
     } catch {
@@ -690,7 +757,7 @@ function DetalheModal({ ocupante: o, lote, campanha, onSincronizar, onClose }: {
             </div>
             <div>
               <h3 className="font-semibold leading-tight">{o.nomeCompleto}</h3>
-              <p className="text-xs text-muted-foreground">Lote {lote.numero} · Quarto {o.quartoNumero} — {LABEL_CLIMATIZACAO[o.climatizacao]}</p>
+              <p className="text-xs text-muted-foreground">Lote {lote.numero} · {nomeDaAcomodacao(temporada.unidadeNome, o.quartoNumero)} — {rotuloClimatizacao(o.climatizacao)}</p>
             </div>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose}><X className="h-4 w-4" /></Button>
@@ -755,6 +822,54 @@ function DetalheModal({ ocupante: o, lote, campanha, onSincronizar, onClose }: {
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Resumo da temporada: onde, quando e quais acomodações (23/12/2026)
+// ---------------------------------------------------------------------------
+
+function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaResumo; lotes: LotePainel[]; pode: boolean }) {
+  const unidade = temporada.unidadeNome || 'Quarto';
+  const inicio = lotes.length ? lotes.reduce((a, b) => (a.lote.dataInicio <= b.lote.dataInicio ? a : b)).lote.dataInicio : null;
+  const fim = lotes.length ? lotes.reduce((a, b) => (a.lote.dataFim >= b.lote.dataFim ? a : b)).lote.dataFim : null;
+  // A lista de acomodações é a mesma em todos os lotes: a do primeiro basta.
+  const unidades = (lotes[0]?.quartos ?? []).map((q) => ({ numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva }));
+  const local = temporada.local;
+  const onde = [local?.nome, local?.cidade].filter(Boolean).join(' · ');
+
+  const Linha = ({ Icon, rotulo, children }: { Icon: any; rotulo: string; children: React.ReactNode }) => (
+    <div className="flex min-w-0 items-start gap-3">
+      <div className="mt-0.5 rounded-lg bg-muted p-1.5"><Icon className="h-4 w-4 text-brand-700 dark:text-brand-400" /></div>
+      <div className="min-w-0">
+        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{rotulo}</p>
+        <div className="break-words text-sm font-medium">{children}</div>
+      </div>
+    </div>
+  );
+
+  return (
+    <Card>
+      <CardContent className="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
+        <Linha Icon={MapPin} rotulo="Onde">
+          {onde || <span className="text-muted-foreground">Lugar não informado</span>}
+        </Linha>
+        <Linha Icon={CalendarRange} rotulo="Quando">
+          {inicio && fim
+            ? <>{intervaloDaTemporada(inicio, fim)} <span className="font-normal text-muted-foreground">· {lotes.length} {lotes.length === 1 ? 'lote' : 'lotes'}</span></>
+            : <span className="text-muted-foreground">Sem lotes</span>}
+        </Linha>
+        <Linha Icon={BedDouble} rotulo="Acomodações">
+          {unidades.length ? resumoDasUnidades(unidades, unidade) : <span className="text-muted-foreground">Nenhuma ainda</span>}
+        </Linha>
+        {pode && (!onde || !lotes.length || !unidades.length) && (
+          <p className="text-xs text-muted-foreground md:col-span-3">
+            Falta configurar o que está em cinza.{' '}
+            <Link href={`/colonia-admin/${temporada.id}/configurar`} className="font-semibold text-brand-800 underline dark:text-brand-400">Configurar agora</Link>
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

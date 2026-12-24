@@ -1,6 +1,7 @@
 import { api } from './api';
 import { tenant } from '@/tenant.config';
 import { V } from '@/lib/vocabulario';
+import { FUSO_COLONIA, type PeriodoConfig, type UnidadeConfig } from './colonia-temporada';
 
 export type Climatizacao = 'AR_CONDICIONADO' | 'VENTILADOR';
 export type ModoReserva = 'RESERVA_DIRETA' | 'SORTEIO_OU_MANUAL';
@@ -21,11 +22,42 @@ export interface LoteDisp {
   ventiladorDiretoDisponivel: boolean;
   sorteioHabilitado: boolean;
   esgotado: boolean;
+  /** Vagas de sorteio do lote (desde 23/12/2026; ausente na API anterior). */
+  sorteioTotal?: number;
+  sorteioLivres?: number;
   quarto6AlocadoManualmente: boolean;
 }
 
+/**
+ * O lugar da temporada — antes escrito no código da página (Luís Correia, a
+ * foto, as praias). Opcional: a API anterior não manda, e a tela não pode
+ * quebrar na janela de troca do deploy.
+ */
+export interface LocalTemporada {
+  nome: string;
+  cidade: string | null;
+  destaques: string[];
+  mapaUrl: string | null;
+  fotoUrl: string | null;
+}
+
+/** O que a página pública e o painel mostram da temporada. */
+export interface ApresentacaoTemporada {
+  id: string;
+  nome: string;
+  ano: number;
+  slug: string;
+  status?: StatusTemporada;
+  dataSorteio?: string | null;
+  /** "Quarto", "Chalé" ou "Apartamento". */
+  unidadeNome?: string;
+  /** O que tem em cada acomodação. */
+  estrutura?: string | null;
+  local?: LocalTemporada;
+}
+
 export interface Disponibilidade {
-  temporada: { id: string; nome: string; ano: number; slug: string; dataSorteio?: string | null };
+  temporada: ApresentacaoTemporada;
   lotes: LoteDisp[];
 }
 
@@ -52,9 +84,17 @@ export const FORMACAO_OPCOES: { value: FormacaoColonia; label: string }[] = [
   { value: 'AUXILIAR', label: 'Auxiliar de Enfermagem' },
 ];
 
-// Estrutura padrão de todos os quartos da Colônia (exibida na vitrine e no comprovante).
-export const ESTRUTURA_QUARTO =
-  'Estrutura do Quarto: 2 camas de casal, 1 cama de solteiro e suportes para redes';
+/**
+ * "Estrutura do Chalé: 2 camas de casal…" — da TEMPORADA desde 23/12/2026.
+ * A frase de julho de 2026 ficou como reserva para a API anterior, que ainda
+ * não manda a estrutura (janela de troca do deploy).
+ */
+const ESTRUTURA_DE_JULHO = '2 camas de casal, 1 cama de solteiro e suportes para redes';
+export function fraseDaEstrutura(t: Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null | undefined): string | null {
+  const unidade = t?.unidadeNome || 'Quarto';
+  const estrutura = t ? (t.estrutura === undefined ? ESTRUTURA_DE_JULHO : t.estrutura) : ESTRUTURA_DE_JULHO;
+  return estrutura ? `Estrutura do ${unidade}: ${estrutura}` : null;
+}
 
 // Aviso do prazo de cancelamento (Termo de No-Show) — exibido em TODAS as reservas.
 export const AVISO_NOSHOW_24H =
@@ -90,10 +130,10 @@ export const SECRETARIA = {
   horario: 'Horário de atendimento: 7:30h às 13:30h',
 };
 
-export const LABEL_CLIMATIZACAO: Record<Climatizacao, string> = {
-  AR_CONDICIONADO: 'Quarto com Ar-condicionado',
-  VENTILADOR: 'Quarto com Ventilador',
-};
+/** "Chalé com Ar-condicionado" — o nome da acomodação é da temporada. */
+export function rotuloCategoria(c: Climatizacao, unidade?: string | null): string {
+  return `${unidade || 'Quarto'} com ${c === 'AR_CONDICIONADO' ? 'Ar-condicionado' : 'Ventilador'}`;
+}
 
 // COREN: o sufixo é definido pela formação selecionada (espelha o back-end).
 export const SUFIXO_COREN: Record<FormacaoColonia, 'ENF' | 'TE' | 'AE'> = {
@@ -156,13 +196,8 @@ export async function buscarFiliados(q: string): Promise<FiliadoBusca[]> {
 // ---- Admin ----
 export type StatusTemporada = 'ATIVA' | 'INATIVA';
 
-export interface TemporadaResumo {
-  id: string;
-  nome: string;
-  slug: string;
-  ano: number;
+export interface TemporadaResumo extends ApresentacaoTemporada {
   status: StatusTemporada;
-  dataSorteio?: string | null;
 }
 
 /** Resumo de campanha para o dashboard mestre (lista de campanhas/links). */
@@ -176,10 +211,75 @@ export interface CampanhaResumo {
   totalLotes: number;
   totalVagas: number;
   ocupadas: number;
+  /** Primeiro check-in e último check-out (desde 23/12/2026). */
+  inicio?: string | null;
+  fim?: string | null;
+  localCidade?: string | null;
+  unidadeNome?: string;
 }
 
 export async function listarCampanhas(): Promise<CampanhaResumo[]> {
   return (await api.get('/colonia/admin/temporadas')).data;
+}
+
+// ---- Configuração da temporada pela tela (23/12/2026) ----
+
+export interface ConfiguracaoTemporada {
+  temporada: {
+    id: string;
+    nome: string;
+    slug: string;
+    ano: number;
+    status: StatusTemporada;
+    dataSorteio: string | null;
+    localNome: string | null;
+    localCidade: string | null;
+    localDestaques: string | null;
+    localMapaUrl: string | null;
+    fotoUrl: string | null;
+    unidadeNome: string;
+    estruturaUnidade: string | null;
+  };
+  periodos: (Required<Pick<PeriodoConfig, 'id' | 'dataInicio' | 'dataFim'>> & { numero: number; travado: boolean })[];
+  unidades: (UnidadeConfig & { travada: boolean })[];
+  totais: { reservas: number; inscricoes: number; filaDoSorteio: number };
+  slugTravado: boolean;
+}
+
+export interface TemporadaPayload {
+  nome: string;
+  slug: string;
+  localNome: string | null;
+  localCidade: string | null;
+  localDestaques: string | null;
+  localMapaUrl: string | null;
+  unidadeNome: string;
+  estruturaUnidade: string | null;
+  periodos: { id?: string; dataInicio: string; dataFim: string }[];
+  unidades: { numero: number; climatizacao: Climatizacao; modoReserva: ModoReserva }[];
+}
+
+export async function getConfiguracao(id: string): Promise<ConfiguracaoTemporada> {
+  return (await api.get(`/colonia/admin/temporadas/${id}/configuracao`)).data;
+}
+
+export async function criarTemporada(payload: TemporadaPayload & { copiarFotoDe?: string }): Promise<{ id: string; slug: string }> {
+  return (await api.post('/colonia/admin/temporadas', payload)).data;
+}
+
+export async function atualizarTemporada(id: string, payload: TemporadaPayload & { removerFoto?: boolean }): Promise<{ id: string; slug: string }> {
+  return (await api.patch(`/colonia/admin/temporadas/${id}`, payload)).data;
+}
+
+export async function enviarFotoTemporada(id: string, arquivo: File | Blob): Promise<{ fotoUrl: string | null }> {
+  const form = new FormData();
+  form.append('foto', arquivo, arquivo instanceof File ? arquivo.name : 'foto.jpg');
+  return (await api.post(`/colonia/admin/temporadas/${id}/foto`, form)).data;
+}
+
+/** A página pública desta temporada como o filiado verá — mesmo com o link fechado. */
+export async function getPrevia(id: string): Promise<Disponibilidade> {
+  return (await api.get(`/colonia/admin/temporadas/${id}/previa`)).data;
 }
 
 export interface Ocupante {
@@ -253,6 +353,8 @@ export interface LotePainel {
   suplentes: Suplente[];
   sorteioHabilitado: boolean;
   esgotado: boolean;
+  sorteioTotal?: number;
+  sorteioLivres?: number;
   quarto6AlocadoManualmente: boolean;
 }
 
@@ -262,8 +364,20 @@ export interface PainelAdmin {
   lotes: LotePainel[];
 }
 
+export interface Contemplado {
+  nomeCompleto: string;
+  cpf: string;
+  coren: string | null;
+  formacao: FormacaoColonia;
+  reservaId: string;
+  /** A acomodação que coube a ele (desde 23/12/2026). */
+  quartoNumero?: number;
+}
+
 export interface ResultadoSorteio {
-  vencedor: { nomeCompleto: string; cpf: string; coren: string | null; formacao: FormacaoColonia; reservaId: string };
+  vencedor: Contemplado;
+  /** Todos os contemplados, um por vaga de sorteio livre (desde 23/12/2026). */
+  vencedores?: Contemplado[];
   suplentes: { posicao: number; nomeCompleto: string; cpf: string; coren: string | null; formacao: FormacaoColonia }[];
 }
 
@@ -271,7 +385,7 @@ export async function getPainelAdmin(temporadaId?: string): Promise<PainelAdmin>
   return (await api.get('/colonia/admin/painel', { params: { temporadaId } })).data;
 }
 
-export async function setStatusTemporada(id: string, status: StatusTemporada) {
+export async function setStatusTemporada(id: string, status: StatusTemporada): Promise<{ fechadas?: string[] }> {
   return (await api.patch(`/colonia/admin/temporadas/${id}/status`, { status })).data;
 }
 
@@ -420,17 +534,17 @@ export function mascararCorenLgpd(coren: string | null | undefined): string {
 
 export function formatarPeriodoLote(inicio: string, fim: string): string {
   const fmt = (s: string) =>
-    new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    new Date(s).toLocaleString('pt-BR', { timeZone: FUSO_COLONIA, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   return `${fmt(inicio)} → ${fmt(fim)}`;
 }
 
 /** Formato completo por extenso: "10/07 (Quarta) às 10:00h". */
 export function formatarDataHoraLote(iso: string): string {
   const d = new Date(iso);
-  const data = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-  const semana = d.toLocaleDateString('pt-BR', { weekday: 'long' });
+  const data = d.toLocaleDateString('pt-BR', { timeZone: FUSO_COLONIA, day: '2-digit', month: '2-digit' });
+  const semana = d.toLocaleDateString('pt-BR', { timeZone: FUSO_COLONIA, weekday: 'long' });
   const cap = semana.charAt(0).toUpperCase() + semana.slice(1);
-  const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const hora = d.toLocaleTimeString('pt-BR', { timeZone: FUSO_COLONIA, hour: '2-digit', minute: '2-digit' });
   return `${data} (${cap}) às ${hora}h`;
 }
 
@@ -438,10 +552,11 @@ export function formatarDataHoraLote(iso: string): string {
 export function partesData(iso: string) {
   const d = new Date(iso);
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const tz = { timeZone: FUSO_COLONIA } as const;
   return {
-    dia: d.toLocaleDateString('pt-BR', { day: '2-digit' }),
-    mes: cap(d.toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '')),
-    hora: d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-    diaSemana: cap(d.toLocaleDateString('pt-BR', { weekday: 'long' })),
+    dia: d.toLocaleDateString('pt-BR', { ...tz, day: '2-digit' }),
+    mes: cap(d.toLocaleDateString('pt-BR', { ...tz, month: 'short' }).replace('.', '')),
+    hora: d.toLocaleTimeString('pt-BR', { ...tz, hour: '2-digit', minute: '2-digit' }),
+    diaSemana: cap(d.toLocaleDateString('pt-BR', { ...tz, weekday: 'long' })),
   };
 }

@@ -32,6 +32,17 @@ const CAMPANHA_NOME = 'Colônia de Julho 2026';
 // (NÃO é regra global). Teresina/UTC-3. A diretoria pode alterar no painel.
 const DATA_SORTEIO = '2026-07-07T19:30:00-03:00';
 
+/** Lugar e acomodação de julho de 2026 (antes escritos na página pública). */
+const LOCAL_JULHO_2026 = {
+  localCidade: 'Luís Correia · PI',
+  localDestaques:
+    'A 200 metros da Praia de Atalaia e da Praia do Coqueiro.\nPerto o suficiente para ir a pé até as praias.',
+  localMapaUrl: 'https://maps.app.goo.gl/qmtzkZSe9rb9ZmP78',
+  localFoto: '/lc.png',
+  unidadeNome: 'Quarto',
+  estruturaUnidade: '2 camas de casal, 1 cama de solteiro e suportes para redes',
+};
+
 // Horários exatos de check-in/check-out por lote (Teresina, UTC-3). Cada lote = 2 noites.
 const LOTES_HORARIOS: { inicio: string; fim: string }[] = [
   { inicio: '2026-07-10T10:00:00-03:00', fim: '2026-07-12T12:00:00-03:00' },
@@ -123,6 +134,10 @@ export class ColoniaSeedService implements OnApplicationBootstrap {
         status: StatusTemporada.ATIVA,
         descricao: `Temporada de férias de julho de 2026 na Colônia do ${tenant.sigla}.`,
         dataSorteio: new Date(DATA_SORTEIO),
+        // O que a página pública mostrava escrito no código até 23/12/2026 — o
+        // mesmo que a migração `colonia_temporada_configuravel` grava na
+        // temporada que já existe. Banco novo nasce igual à produção.
+        ...LOCAL_JULHO_2026,
       },
     });
 
