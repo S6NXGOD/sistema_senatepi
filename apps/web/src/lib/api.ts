@@ -1,7 +1,6 @@
 import axios, { AxiosError } from 'axios';
 import { chaveLocal } from '@/lib/armazenamento';
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333/api';
+import { API_URL } from '@/lib/endereco-da-api';
 
 /**
  * TIMEOUT PADRÃO — sem ele, uma requisição que não volta nunca vira erro.

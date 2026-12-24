@@ -31,6 +31,7 @@
     "react-easy-crop": "^5.5.7",
     "react-hook-form": "^7.53.0",
     "recharts": "^2.12.7",
+    "sharp": "0.35.3",
     "sonner": "^1.5.0",
     "tailwind-merge": "^2.5.3",
     "tailwindcss-animate": "^1.0.7",

@@ -23,13 +23,16 @@ export class ImageService {
   /**
    * @param buffer Imagem original (qualquer formato suportado pelo sharp)
    * @param prefix Pasta lógica no bucket. Ex: "filiados/<id>"
+   * @param larguraMax Padrão 800 (foto de pessoa). A foto do LUGAR da colônia
+   *   pede mais: é o fundo do cartão do link no WhatsApp, com 1200 px de largura
+   *   — a 800 ela sairia esticada. Nunca amplia (`withoutEnlargement`).
    */
-  async processarFoto(buffer: Buffer, prefix: string): Promise<FotoProcessada> {
+  async processarFoto(buffer: Buffer, prefix: string, larguraMax: number = this.MAX_WIDTH): Promise<FotoProcessada> {
     const id = randomUUID();
 
     const principal = await sharp(buffer)
       .rotate() // respeita orientação EXIF
-      .resize({ width: this.MAX_WIDTH, withoutEnlargement: true })
+      .resize({ width: larguraMax, withoutEnlargement: true })
       .webp({ quality: this.QUALITY })
       .toBuffer();
 

@@ -29,6 +29,9 @@ import {
 } from './colonia-regras';
 import { AtualizarTemporadaDto, ConfigTemporadaDto, CriarTemporadaDto } from './dto/temporada.dto';
 
+/** A foto do lugar é o fundo do cartão do link (1200 px): guardada até 1600 px de largura. */
+export const LARGURA_DA_FOTO_DO_LUGAR = 1600;
+
 type Tx = Prisma.TransactionClient;
 
 interface Ctx {
@@ -463,10 +466,13 @@ export class ColoniaTemporadasService {
    * Foto do lugar: redimensionada e convertida pelo mesmo serviço das fotos
    * de filiado. A anterior NÃO é apagada do storage — pode ser a mesma chave
    * da temporada passada (a nova começa copiando a foto dela).
+   *
+   * Até 1600 px de largura (a de pessoa fica em 800): ela é o fundo do cartão
+   * do link no WhatsApp, que tem 1200 px — a 800 sairia esticada e borrada.
    */
   async enviarFoto(id: string, arquivo: Buffer, ctx: Ctx) {
     const t = await this.buscar(id);
-    const { fotoKey } = await this.image.processarFoto(arquivo, `colonia/${id}`);
+    const { fotoKey } = await this.image.processarFoto(arquivo, `colonia/${id}`, LARGURA_DA_FOTO_DO_LUGAR);
     await this.prisma.coloniaTemporada.update({ where: { id }, data: { localFoto: fotoKey } });
     await this.audit.registrar({
       userId: ctx.userId ?? null,
