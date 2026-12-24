@@ -194,7 +194,8 @@ export function QuandoDaTemporada({
             <p className="text-xs text-muted-foreground">
               <span className="font-semibold text-foreground">Lote a lote.</span> Toque na data ou na hora para mudar só aquele lote.
             </p>
-            <ol className="space-y-2">
+            {/* O contêiner `lotes`: a linha deita pela largura DESTA lista (`lote-largo:`), não da tela. */}
+            <ol className="space-y-2 [container-name:lotes] [container-type:inline-size]">
               {periodos.map((p, i) => (
                 <LinhaDoLote
                   key={p.id ?? `novo-${i}`}
@@ -230,6 +231,10 @@ export function QuandoDaTemporada({
  * Um lote: check-in e check-out sempre à vista, cada um com o dia (com a
  * semana: a diretoria pensa em "sexta a domingo") e a hora. Tocar no chip
  * abre o seletor do próprio aparelho.
+ *
+ * Deitada (uma linha por lote) só com a lista larga (`lote-largo:`, 46rem):
+ * ela precisa de ~724 px. Pelo tamanho da TELA (`sm:`) ela vazava do cartão
+ * em 1366 px com a prévia ao lado e no tablet com a barra lateral (24/12).
  */
 function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
   rotulo: string;
@@ -242,7 +247,7 @@ function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
   const noites = completo ? noitesEntre(periodo.dataInicio, periodo.dataFim) : 0;
   const daqui = rotulo.toLowerCase();
   const acao = periodo.travado ? (
-    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title="Tem reserva: não muda nem sai">
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground" title="Tem reserva: não muda nem sai">
       <Lock className="h-3.5 w-3.5" /> tem reserva
     </span>
   ) : onRemover ? (
@@ -252,23 +257,23 @@ function LinhaDoLote({ rotulo, periodo, problema, onMudar, onRemover }: {
   ) : null;
 
   return (
-    <li className={cn('relative rounded-xl border p-3 sm:py-2.5', periodo.travado && 'bg-muted/40', problema && 'border-red-300 dark:border-red-900/60')}>
-      <div className="sm:flex sm:items-center sm:gap-4">
-        <div className="flex min-h-9 items-center justify-between gap-2 sm:w-28 sm:shrink-0 sm:flex-col sm:items-start sm:justify-center sm:gap-0">
+    <li className={cn('relative rounded-xl border p-3 lote-largo:py-2.5', periodo.travado && 'bg-muted/40', problema && 'border-red-300 dark:border-red-900/60')}>
+      <div className="lote-largo:flex lote-largo:items-center lote-largo:gap-4">
+        <div className="flex min-h-9 items-center justify-between gap-2 lote-largo:w-28 lote-largo:shrink-0 lote-largo:flex-col lote-largo:items-start lote-largo:justify-center lote-largo:gap-0">
           <p className="text-sm font-semibold">
             {rotulo}
-            <span className="ml-1.5 font-normal text-muted-foreground sm:ml-0 sm:block sm:text-xs">
-              <span className="sm:hidden">· </span>{noites > 0 ? rotuloNoites(noites) : 'sem data'}
+            <span className="ml-1.5 font-normal text-muted-foreground lote-largo:ml-0 lote-largo:block lote-largo:text-xs">
+              <span className="lote-largo:hidden">· </span>{noites > 0 ? rotuloNoites(noites) : 'sem data'}
             </span>
           </p>
-          <span className="sm:hidden">{acao}</span>
+          <span className="lote-largo:hidden">{acao}</span>
         </div>
-        <div className="mt-1 grid grid-cols-2 gap-2 sm:mt-0 sm:flex sm:flex-1 sm:items-end sm:gap-3">
+        <div className="mt-1 grid grid-cols-2 gap-2 lote-largo:mt-0 lote-largo:flex lote-largo:flex-1 lote-largo:items-end lote-largo:gap-3">
           <Momento rotulo="Check-in" iso={periodo.dataInicio} doLote={daqui} desabilitado={periodo.travado} onMudar={(parte, v) => onMudar('inicio', parte, v)} />
-          <span aria-hidden className="hidden pb-2.5 text-muted-foreground sm:block">→</span>
+          <span aria-hidden className="hidden pb-2.5 text-muted-foreground lote-largo:block">→</span>
           <Momento rotulo="Check-out" iso={periodo.dataFim} doLote={daqui} desabilitado={periodo.travado} onMudar={(parte, v) => onMudar('fim', parte, v)} />
         </div>
-        <span className="hidden sm:ml-auto sm:block">{acao}</span>
+        <span className="hidden lote-largo:ml-auto lote-largo:block">{acao}</span>
       </div>
       {problema && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{problema}</p>}
     </li>
@@ -288,7 +293,7 @@ function Momento({ rotulo, iso, doLote, desabilitado, onMudar }: {
     <div className="min-w-0">
       <span className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{rotulo}</span>
       <div className="mt-1 flex gap-1.5">
-        <Chip className="min-w-0 flex-1 sm:w-[8.5rem] sm:flex-none" desabilitado={desabilitado} texto={partes ? diaCurto(partes.data) : 'Escolher dia'}>
+        <Chip className="min-w-0 flex-1 lote-largo:w-[8.5rem] lote-largo:flex-none" desabilitado={desabilitado} texto={partes ? diaCurto(partes.data) : 'Escolher dia'}>
           <input
             type="date"
             aria-label={`Dia do ${deQue}`}

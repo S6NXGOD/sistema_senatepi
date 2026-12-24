@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss';
+import plugin from 'tailwindcss/plugin';
 import { tenant } from './src/tenant.config';
 import { ANIMACOES, CURVAS_TAILWIND, DURACOES_TAILWIND, KEYFRAMES } from './src/lib/movimento';
 
@@ -87,7 +88,16 @@ const config: Config = {
       transitionTimingFunction: CURVAS_TAILWIND,
     },
   },
-  plugins: [require('tailwindcss-animate')],
+  plugins: [
+    require('tailwindcss-animate'),
+    /**
+     * `lote-largo:` (24/12/2026) — a linha do lote da colônia só deita quando a
+     * LISTA de lotes tem espaço, não quando a TELA tem: a prévia ao lado e a
+     * barra lateral mudam a largura sem mudar a tela, e a linha deitada vazava
+     * do cartão em 1366 px e no tablet. A lista declara o contêiner `lotes`.
+     */
+    plugin(({ addVariant }) => addVariant('lote-largo', '@container lotes (min-width: 46rem)')),
+  ],
 };
 
 export default config;
