@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  Search, ExternalLink, Copy, Settings2, Umbrella, Users, Plus, MapPin, CalendarRange, KeyRound,
+  Search, ExternalLink, Copy, Settings2, Umbrella, Users, Plus, MapPin, CalendarRange, KeyRound, AlertTriangle,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
@@ -190,6 +190,12 @@ function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void
             <p className="mt-1.5 flex items-center gap-1 text-xs text-purple-700 dark:text-purple-300">
               <KeyRound className="h-3.5 w-3.5 shrink-0" />
               {c.guardadas} {c.guardadas === 1 ? 'vaga guardada' : 'vagas guardadas'} para a diretoria
+            </p>
+          )}
+          {!!c.comReservaNoSorteio && (
+            <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {c.comReservaNoSorteio === 1 ? '1 pessoa com reserva está' : `${c.comReservaNoSorteio} pessoas com reserva estão`} no sorteio
             </p>
           )}
         </div>

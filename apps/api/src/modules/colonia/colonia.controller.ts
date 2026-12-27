@@ -27,6 +27,7 @@ import {
   DataSorteioDto,
   EntrarSorteioDto,
   GuardarQuartosDto,
+  RetirarDoSorteioDto,
   SincronizarFiliadoDto,
   StatusTemporadaDto,
 } from './dto/colonia.dto';
@@ -248,6 +249,18 @@ export class ColoniaController {
     @Req() req: Request,
   ) {
     return this.service.cancelarReserva(id, dto, this.ctx(req, userId));
+  }
+
+  // ---- Quem tem reserva não participa do sorteio (26/12/2026) ----
+
+  @ApiBearerAuth()
+  @Post('admin/sorteio/retirar')
+  retirarDoSorteio(
+    @Body() dto: RetirarDoSorteioDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.service.retirarDoSorteio(dto, this.ctx(req, userId));
   }
 
   // ---- O quarto reserva da diretoria: fora do link e do sorteio (26/12/2026) ----

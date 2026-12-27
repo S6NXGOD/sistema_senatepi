@@ -18,6 +18,7 @@ import {
   acomodacoesDaTemporada, getDisponibilidade, getPrevia, lotesComSorteio, lotesPorExtenso, partesData, quantosPorLote,
   SECRETARIA, AVISO_NOSHOW_24H, vagaDoSorteioDe, ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
 } from '@/lib/colonia';
+import { avisoDeQuemReserva } from '@/lib/colonia-conferencia';
 import {
   acomodacaoDe, noitesEntre, opcoesDeAcomodacao, palavrasDaTemporada, rotuloNoites, tituloDoSorteio,
   vagasDeSorteio, type OpcaoDeAcomodacao,
@@ -249,6 +250,7 @@ export function ColoniaPublica({ slug, previa }: { slug?: string; previa?: strin
           temporada={data.temporada}
           vagaDoSorteio={vagaDoSorteioDe(data, checkout.lote.id)}
           variosSorteios={lotesComSorteio(data) > 1}
+          avisoDaReserva={avisoDeQuemReserva(data)}
           lote={checkout.lote}
           tipo={checkout.tipo}
           quarto={checkout.quarto}
@@ -455,7 +457,7 @@ function LoteCard({ l, temporada, onEscolher }: {
             )}
             {soSorteio && l.sorteioHabilitado && (
               <p className="text-center text-[11px] leading-snug text-muted-foreground">
-                Este lote não tem reserva direta: concorre quem se inscrever.
+                Este lote não tem reserva direta: concorre quem se inscrever e ainda não tem reserva.
               </p>
             )}
           </>
@@ -711,12 +713,12 @@ function SorteioFloat({ titulo, dataSorteio, porLote }: {
             {porLote ? (
               <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
                 Nesses lotes não há reserva direta: <strong>inscreva-se</strong> e concorra. Dá para se inscrever em
-                mais de um sorteio — quem é sorteado em um sai das outras filas.
+                mais de um sorteio — quem é sorteado em um sai das outras filas. Quem já tem reserva não participa.
               </p>
             ) : (
               <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
                 Vagas diretas esgotadas? <strong>Entre na fila</strong> do sorteio. Quem for sorteado é
-                contatado pela equipe — se não confirmar, o próximo suplente assume.
+                contatado pela equipe — se não confirmar, o próximo suplente assume. Quem já tem reserva não participa.
               </p>
             )}
           </div>

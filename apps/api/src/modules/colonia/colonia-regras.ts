@@ -933,3 +933,99 @@ export function colunasDasPerguntas(f: FormularioDaTemporada, respostas: readonl
       }
   return colunas;
 }
+
+// ---------------------------------------------------------------------------
+// Quem tem reserva não participa do sorteio (26/12/2026)
+// ---------------------------------------------------------------------------
+//
+// "Quem reserva o quarto em um lote livre não pode participar do sorteio,
+// porque aí a pessoa só estaria segurando a vaga." Pelo CPF a trava já
+// existia; o que faltava é que ninguém conferia se o CPF digitado EXISTE —
+// recusada, a pessoa trocava um número e entrava. Então a pergunta deixou de
+// ser "é o mesmo CPF?" e virou "é a mesma pessoa?", e a resposta é UMA só
+// para a inscrição, o sorteio, a chamada do suplente e o painel.
+
+/** O que se repete entre uma reserva e uma inscrição, do mais forte ao mais fraco. */
+export const SINAIS_DE_PESSOA = ['cpf', 'nome', 'nascimento', 'coren', 'telefone', 'email'] as const;
+export type SinalDePessoa = (typeof SINAIS_DE_PESSOA)[number];
+
+export interface PessoaDaColonia {
+  cpf: string;
+  nomeCompleto: string;
+  dataNascimento: Date | null;
+  telefone: string;
+  coren: string | null;
+  formacao: string;
+  email: string | null;
+}
+
+export interface Semelhanca {
+  /** É a mesma pessoa. `false` = só algo em comum (casal, mãe e filha): quem decide é a diretoria. */
+  certeza: boolean;
+  sinais: SinalDePessoa[];
+}
+
+const PARTICULAS_DO_NOME = new Set(['da', 'das', 'de', 'do', 'dos', 'e']);
+const soNumeros = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
+const tudoIgual = (d: string) => /^(\d)\1*$/.test(d);
+
+/** Cada dado do jeito que se compara; '' = não serve para comparar. */
+function fichaDaPessoa(p: PessoaDaColonia): Record<SinalDePessoa, string> {
+  const nome = normalizarTexto(p.nomeCompleto).replace(/[^a-z ]/g, '').split(' ').filter((x) => x && !PARTICULAS_DO_NOME.has(x));
+  const fone = soNumeros(p.telefone).replace(/^55(?=\d{10,11}$)/, '');
+  const coren = soNumeros(p.coren).replace(/^0+/, '');
+  return {
+    cpf: soNumeros(p.cpf),
+    // "Maria" sozinha não é nome completo.
+    nome: nome.length > 1 ? nome.join(' ') : '',
+    nascimento: p.dataNascimento ? p.dataNascimento.toISOString().slice(0, 10) : '',
+    // O número é por categoria: 123456-ENF e 123456-TEC são pessoas diferentes.
+    coren: coren && !tudoIgual(coren) ? `${coren}-${p.formacao}` : '',
+    // DDD + os 8 finais: com ou sem o nono dígito é o mesmo aparelho.
+    telefone: fone.length >= 10 && !tudoIgual(fone.slice(2)) ? fone.slice(0, 2) + fone.slice(-8) : '',
+    email: (p.email ?? '').trim().toLowerCase(),
+  };
+}
+
+function compararFichas(a: Record<SinalDePessoa, string>, b: Record<SinalDePessoa, string>): Semelhanca | null {
+  const sinais = SINAIS_DE_PESSOA.filter((s) => a[s] !== '' && a[s] === b[s]);
+  // Nascer no mesmo dia, sozinho, é coincidência.
+  if (!sinais.some((s) => s !== 'nascimento')) return null;
+  const tem = (s: SinalDePessoa) => sinais.includes(s);
+  const nasceuEmOutroDia = a.nascimento !== '' && b.nascimento !== '' && !tem('nascimento');
+  return {
+    certeza:
+      tem('cpf') ||
+      (tem('nome') && (tem('nascimento') || tem('coren'))) ||
+      // Mãe e filha de mesmo nome dividem o telefone, não o aniversário.
+      (tem('nome') && !nasceuEmOutroDia && (tem('telefone') || tem('email'))) ||
+      // O nome mudou (casou, abreviou), o registro e o nascimento não.
+      (tem('coren') && tem('nascimento')),
+    sinais,
+  };
+}
+
+/** O que a reserva e a inscrição têm em comum; null = nada que identifique. */
+export function mesmaPessoa(a: PessoaDaColonia, b: PessoaDaColonia): Semelhanca | null {
+  return compararFichas(fichaDaPessoa(a), fichaDaPessoa(b));
+}
+
+export interface Cruzamento extends Semelhanca {
+  reservaId: string;
+  inscricaoId: string;
+}
+
+/** Toda reserva de pé contra toda inscrição que ainda espera um sorteio. */
+export function cruzarComOSorteio(
+  reservas: readonly (PessoaDaColonia & { id: string })[],
+  inscricoes: readonly (PessoaDaColonia & { id: string })[],
+): Cruzamento[] {
+  const fichas = reservas.map((r) => ({ id: r.id, ficha: fichaDaPessoa(r) }));
+  return inscricoes.flatMap((i) => {
+    const ficha = fichaDaPessoa(i);
+    return fichas.flatMap((r) => {
+      const s = compararFichas(r.ficha, ficha);
+      return s ? [{ reservaId: r.id, inscricaoId: i.id, ...s }] : [];
+    });
+  });
+}

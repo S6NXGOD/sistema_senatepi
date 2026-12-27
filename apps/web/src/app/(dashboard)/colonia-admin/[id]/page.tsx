@@ -42,6 +42,8 @@ import {
   CancelarReservaDialogo, GuardarQuartosModal, LiberarQuartoDialogo, QuartoGuardadoCard, QuartoReservaCard,
   SeloDoQuartoGuardado, lotePassou, temVagaParaGuardar,
 } from '@/components/colonia/quarto-reserva';
+import { ReservaESorteioCard, SeloTemReserva } from '@/components/colonia/reserva-e-sorteio';
+import { foraDoSorteio } from '@/lib/colonia-conferencia';
 import { V } from '@/lib/vocabulario';
 
 type SyncArg = { tipo: 'reserva' | 'inscricao'; id: string; filiadoId: string | null; jaSincronizado: boolean };
@@ -76,7 +78,7 @@ export default function ColoniaGestaoPage() {
   // O quarto reserva da diretoria (26/12/2026): 'todos' = o botão da temporada; um id = o do lote.
   const [guardar, setGuardar] = useState<string | null>(null);
   const [liberar, setLiberar] = useState<{ loteId: string; quartoId: string } | null>(null);
-  const [sorteioModal, setSorteioModal] = useState<{ lote: LotePainel['lote']; inscritos: LotePainel['inscritos']; titulo: string } | null>(null);
+  const [sorteioModal, setSorteioModal] = useState<{ lote: LotePainel['lote']; inscritos: LotePainel['inscritos']; comReserva: number; titulo: string } | null>(null);
   const [detalhe, setDetalhe] = useState<{ ocupante: Ocupante; lote: LotePainel['lote']; campanha: string } | null>(null);
   const [participante, setParticipante] = useState<ParticipanteDetalhe | null>(null);
   const [sincronizar, setSincronizar] = useState<SyncArg | null>(null);
@@ -111,6 +113,8 @@ export default function ColoniaGestaoPage() {
   };
   const temSorteio = !!tituloDosDiretos || (data?.lotes ?? []).some((l) => l.lote.sorteio);
   const loteDoConfirmar = confirmar ? (data?.lotes ?? []).find((l) => l.ocupacao.some((o) => o.reservaId === confirmar.reservaId)) : undefined;
+  // Quem tem reserva não concorre (26/12/2026): marcado na fila e fora do quadro do sorteio.
+  const semConcorrer = foraDoSorteio(data?.conferencia);
   const podeGuardar = pode && sabeGuardar(data?.lotes ?? []);
   const lotesParaGuardar = guardar === 'todos'
     ? (data?.lotes ?? []).filter((l) => !lotePassou(l))
@@ -222,6 +226,12 @@ export default function ColoniaGestaoPage() {
           {/* Agenda do sorteio público (data/hora anunciada aos inscritos) — só se a temporada tem sorteio */}
           {temSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
 
+          {/* Quem tem reserva e está no sorteio: o sistema acusa, a diretoria tira (26/12/2026) */}
+          {temSorteio && (
+            <ReservaESorteioCard lotes={data!.lotes} conferencia={data!.conferencia} temporada={t} pode={pode}
+              onCancelarReserva={setConfirmar} onMudou={invalidar} />
+          )}
+
           {/* O quarto reserva da diretoria: fora do link e do sorteio (26/12/2026) */}
           {sabeGuardar(data!.lotes) && (
             <QuartoReservaCard lotes={data!.lotes} temporada={t} pode={pode} onGuardar={() => setGuardar('todos')} />
@@ -247,12 +257,17 @@ export default function ColoniaGestaoPage() {
             </Card>
           )}
           {data!.lotes.map((l) => (
-            <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloDoLote(l)}
+            <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloDoLote(l)} semConcorrer={semConcorrer}
               onCancelar={(oc) => setConfirmar(oc)}
               onDetalhes={(oc) => setDetalhe({ ocupante: oc, lote: l.lote, campanha: t.nome })}
               onDetalheParticipante={setParticipante}
               onAlocar={() => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length })}
-              onAbrirSorteio={() => setSorteioModal({ lote: l.lote, inscritos: l.inscritos, titulo: tituloDoLote(l) ?? 'Sorteio' })}
+              onAbrirSorteio={() => {
+                const concorrem = l.inscritos.filter((i) => !semConcorrer.has(i.id));
+                setSorteioModal({
+                  lote: l.lote, inscritos: concorrem, comReserva: l.inscritos.length - concorrem.length, titulo: tituloDoLote(l) ?? 'Sorteio',
+                });
+              }}
               onSincronizar={onSincronizar}
               onGuardar={podeGuardar && !lotePassou(l) && temVagaParaGuardar(l) ? () => setGuardar(l.lote.id) : undefined}
               onAlocarNoGuardado={podeGuardar
@@ -292,6 +307,7 @@ export default function ColoniaGestaoPage() {
           unidade={t?.unidadeNome || 'Quarto'}
           lote={sorteioModal.lote}
           inscritos={sorteioModal.inscritos}
+          comReserva={sorteioModal.comReserva}
           onRealizar={() => executarSorteio(sorteioModal.lote.id)}
           onClose={() => setSorteioModal(null)}
           onSucesso={invalidar}
@@ -377,12 +393,14 @@ function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onO
 }
 
 function LoteAdmin({
-  l, temporada, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar,
+  l, temporada, tituloSorteio, semConcorrer, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar,
   onGuardar, onAlocarNoGuardado, onLiberar,
 }: {
   l: LotePainel;
   temporada: TemporadaResumo;
   tituloSorteio: string | null;
+  /** Inscrições de quem já tem reserva: não concorrem. */
+  semConcorrer: ReadonlySet<string>;
   onCancelar: (oc: Ocupante) => void;
   onDetalhes: (oc: Ocupante) => void;
   onDetalheParticipante: (p: ParticipanteDetalhe) => void;
@@ -480,11 +498,14 @@ function LoteAdmin({
             ) : l.inscritos.length === 0 ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground"><AlertTriangle className="h-4 w-4" /> Sorteio aberto, aguardando inscritos.</p>
             ) : (
-              <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+              <ul className="grid grid-cols-1 gap-1 lg:grid-cols-2">
                 {l.inscritos.map((i, idx) => (
                   <li key={i.id} className="flex items-center gap-2 rounded-md border bg-card p-2 text-sm">
                     <span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-xs font-semibold">{idx + 1}</span>
-                    <span className="flex-1 truncate">{i.nomeCompleto}</span>
+                    <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="max-w-full truncate">{i.nomeCompleto}</span>
+                      {semConcorrer.has(i.id) && <SeloTemReserva />}
+                    </span>
                     <span className="text-xs text-muted-foreground">{mascararCpf(i.cpf)}</span>
                     <BotaoSync tipo="inscricao" id={i.id} filiadoId={i.filiadoId} filiadoCandidatos={i.filiadoCandidatos} sincronizadoEm={i.sincronizadoEm} onOpen={onSincronizar} compact />
                     <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" title="Ver detalhes"
@@ -510,11 +531,14 @@ function LoteAdmin({
             <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-sky-800 dark:text-sky-300">
               <Users className="h-4 w-4" /> Fila de suplentes — entram automaticamente ao cancelar a reserva do sorteio
             </p>
-            <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            <ul className="grid grid-cols-1 gap-1 lg:grid-cols-2">
               {l.suplentes.map((s) => (
                 <li key={s.id} className="flex items-center gap-2 rounded-md border bg-card p-2 text-sm">
                   <span className="flex h-6 w-6 items-center justify-center rounded-full bg-sky-100 text-xs font-bold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{s.posicao}º</span>
-                  <span className="flex-1 truncate">{s.nomeCompleto}</span>
+                  <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="max-w-full truncate">{s.nomeCompleto}</span>
+                    {semConcorrer.has(s.id) && <SeloTemReserva />}
+                  </span>
                   <span className="text-xs text-muted-foreground">{mascararCpf(s.cpf)}</span>
                   <BotaoSync tipo="inscricao" id={s.id} filiadoId={s.filiadoId} filiadoCandidatos={s.filiadoCandidatos} sincronizadoEm={s.sincronizadoEm} onOpen={onSincronizar} compact />
                   <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" title="Ver detalhes"
@@ -533,11 +557,11 @@ function LoteAdmin({
           </div>
         )}
 
-        {/* Saíram da fila deste lote: ganharam vaga em outro (24/12/2026). O registro fica à vista. */}
+        {/* Saíram da fila deste lote, cada um com o motivo. O registro fica à vista. */}
         {(l.saidas?.length ?? 0) > 0 && (
           <details className="rounded-lg border border-dashed p-3 text-sm">
             <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
-              {l.saidas!.length === 1 ? '1 pessoa saiu' : `${l.saidas!.length} pessoas saíram`} da fila deste lote — ganharam vaga em outro
+              {l.saidas!.length === 1 ? '1 pessoa saiu' : `${l.saidas!.length} pessoas saíram`} da fila deste lote
             </summary>
             <ul className="mt-2 space-y-1">
               {l.saidas!.map((x) => (

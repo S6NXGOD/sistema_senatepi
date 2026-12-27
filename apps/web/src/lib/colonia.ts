@@ -324,6 +324,8 @@ export interface CampanhaResumo {
   ocupadas: number;
   /** Quartos guardados para a diretoria e ainda sem ninguém (desde 26/12/2026). */
   guardadas?: number;
+  /** Pessoas com reserva que estão num sorteio (desde 26/12/2026). */
+  comReservaNoSorteio?: number;
   /** Primeiro check-in e último check-out (desde 23/12/2026). */
   inicio?: string | null;
   fim?: string | null;
@@ -508,7 +510,7 @@ export interface Suplente {
   sincronizadoEm: string | null;
 }
 
-/** Saiu desta fila ao ganhar vaga em outro lote (desde 24/12/2026). */
+/** Saiu desta fila: ganhou vaga em outro lote (desde 24/12/2026) ou já tinha reserva (26/12/2026). */
 export interface SaidaDaFila {
   id: string;
   nomeCompleto: string;
@@ -553,10 +555,24 @@ export interface LotePainel {
   quarto6AlocadoManualmente: boolean;
 }
 
+/** O que se repete entre a reserva e a inscrição. */
+export type SinalDePessoa = 'cpf' | 'nome' | 'nascimento' | 'coren' | 'telefone' | 'email';
+
+/** Uma reserva e uma inscrição que parecem da mesma pessoa (26/12/2026). */
+export interface CruzamentoDoSorteio {
+  reservaId: string;
+  inscricaoId: string;
+  /** É a mesma pessoa: não concorre. `false` = só algo em comum, a diretoria decide. */
+  certeza: boolean;
+  sinais: SinalDePessoa[];
+}
+
 export interface PainelAdmin {
   temporadas: TemporadaResumo[];
   temporada: TemporadaResumo | null;
   lotes: LotePainel[];
+  /** Quem tem reserva e está no sorteio; vazio = conferido, ninguém. Ausente na API anterior. */
+  conferencia?: CruzamentoDoSorteio[];
 }
 
 export interface Contemplado {
@@ -682,6 +698,11 @@ export async function cancelarReserva(
     motivo,
     ...(guardar ? { guardar: true, ...(porque ? { motivoGuardado: porque } : {}) } : {}),
   })).data;
+}
+
+/** Quem tem reserva não participa do sorteio: tira todas as inscrições da pessoa de uma vez. */
+export async function retirarDoSorteio(reservaId: string, inscricaoIds: string[]): Promise<{ nome: string; lotes: number[] }> {
+  return (await api.post('/colonia/admin/sorteio/retirar', { reservaId, inscricaoIds })).data;
 }
 
 // ---- O quarto reserva da diretoria (26/12/2026) ----

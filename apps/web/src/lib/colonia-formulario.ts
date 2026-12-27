@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { limparComodidades, normalizarTexto } from './colonia-temporada';
+import { cpfValido } from './cpf';
 
 /**
  * O FORMULÁRIO DA RESERVA, MONTADO PELA DIRETORIA (24/12/2026) — "obviamente
@@ -279,7 +280,10 @@ export function esquemaDoCheckout(f: FormularioDaTemporada) {
   const opcional = (regra: z.ZodTypeAny) => z.union([z.literal(''), regra]).optional();
   const forma: Record<string, z.ZodTypeAny> = {
     nomeCompleto: z.string({ required_error: 'Informe o nome completo' }).trim().min(3, 'Informe o nome completo'),
-    cpf: z.string({ required_error: 'CPF inválido' }).refine((v) => soDigitos(v).length === 11, 'CPF inválido'),
+    // O CPF tem de EXISTIR, não só ter 11 números: o servidor recusa os outros (26/12/2026).
+    cpf: z.string({ required_error: 'Informe o CPF' })
+      .refine((v) => soDigitos(v).length === 11, 'Informe os 11 números do CPF')
+      .refine((v) => soDigitos(v).length !== 11 || cpfValido(v), 'Este CPF não parece certo. Confira os números.'),
     telefone: z.string({ required_error: 'Telefone inválido' }).refine((v) => [10, 11].includes(soDigitos(v).length), 'Telefone inválido'),
     formacao: z.enum(['ENFERMEIRO', 'TECNICO', 'AUXILIAR'], { required_error: 'Escolha a formação', invalid_type_error: 'Escolha a formação' }),
     aceiteTermoNoShow: z.literal(true, { errorMap: () => ({ message: 'É necessário aceitar o termo' }) }),

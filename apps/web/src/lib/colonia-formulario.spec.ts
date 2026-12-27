@@ -159,6 +159,17 @@ describe('o formulário que o filiado preenche', () => {
     expect([v.cpf, v.coren, v.respostas?.[f.perguntas[0].id]]).toEqual(['', '', '']);
   });
 
+  it('o CPF tem de existir: 11 números quaisquer não passam (26/12/2026)', () => {
+    const dizer = (cpf: string) => {
+      const r = esquemaDoCheckout(FORMULARIO_PADRAO).safeParse({ ...valido, cpf });
+      return r.success ? [] : r.error.issues.filter((i) => i.path[0] === 'cpf').map((i) => i.message);
+    };
+    expect(dizer('123.456.789-09')).toEqual([]);
+    expect(dizer('123.456.789-00')).toEqual(['Este CPF não parece certo. Confira os números.']);
+    expect(dizer('111.111.111-11')).toEqual(['Este CPF não parece certo. Confira os números.']);
+    expect(dizer('123.456')).toEqual(['Informe os 11 números do CPF']);
+  });
+
   it('o padrão pede o de sempre', () => {
     const r = esquemaDoCheckout(FORMULARIO_PADRAO).safeParse(valido);
     expect(r.success).toBe(false);

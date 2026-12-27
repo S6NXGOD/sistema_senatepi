@@ -11,6 +11,7 @@ import {
   FONTE_DA_PREVIA, comprovanteDeExemplo, ehMensagemDaPrevia,
   type AbaDaPrevia, type MensagemDaPrevia, type RascunhoDaPrevia,
 } from '@/lib/colonia-previa';
+import { avisoDeQuemReserva } from '@/lib/colonia-conferencia';
 import { CabecalhoDaColonia, VitrineDaColonia, lotesComSorteio, opcoesDoLote, vagaDoSorteioDe, type Escolha } from './colonia-publica';
 import { CheckoutModal } from './checkout-modal';
 import { ComprovanteEmTela } from './comprovante-em-tela';
@@ -94,6 +95,7 @@ export function PaginaDaPrevia() {
           temporada={data.temporada}
           vagaDoSorteio={vagaDoSorteioDe(data, aberta.lote.id)}
           variosSorteios={lotesComSorteio(data) > 1}
+          avisoDaReserva={avisoDeQuemReserva(data)}
           lote={aberta.lote}
           tipo={aberta.tipo}
           quarto={aberta.quarto}

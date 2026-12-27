@@ -27,6 +27,7 @@ export function DrawModal({
   unidade = 'Quarto',
   lote,
   inscritos,
+  comReserva = 0,
   onRealizar,
   onClose,
   onSucesso,
@@ -36,7 +37,10 @@ export function DrawModal({
   /** Só para a API anterior, que não manda o nome da acomodação contemplada. */
   unidade?: string;
   lote: { numero: number; dataInicio: string; dataFim: string };
+  /** Quem concorre — já sem quem tem reserva. */
   inscritos: InscritoSorteio[];
+  /** Quantos inscritos ficaram de fora por já terem reserva (o servidor não os sorteia). */
+  comReserva?: number;
   onRealizar: () => Promise<ResultadoSorteio>;
   onClose: () => void;
   onSucesso?: () => void;
@@ -132,6 +136,12 @@ export function DrawModal({
           {/* ---- Estado 1: pré-sorteio ---- */}
           {fase === 'pre' && (
             <div className="p-5">
+              {comReserva > 0 && (
+                <p className="mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <Ticket className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  {comReserva === 1 ? '1 inscrição não concorre' : `${comReserva} inscrições não concorrem`}: quem já tem reserva nesta temporada não participa do sorteio.
+                </p>
+              )}
               <div className="space-y-2">
                 {inscritos.map((i, idx) => (
                   <div key={i.id} className="flex items-center gap-3 rounded-lg border p-3">

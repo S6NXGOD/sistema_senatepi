@@ -129,6 +129,21 @@ export class GuardarQuartosDto {
   motivo?: string;
 }
 
+/**
+ * Quem tem reserva não participa do sorteio (26/12/2026): a reserva e as
+ * inscrições da MESMA pessoa. Uma pessoa pode estar no sorteio de vários lotes.
+ */
+export class RetirarDoSorteioDto {
+  @ApiProperty() @IsString() reservaId: string;
+
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayNotEmpty({ message: 'Diga de quais sorteios a pessoa sai.' })
+  @ArrayMaxSize(100, { message: 'No máximo 100 inscrições por vez.' })
+  @IsString({ each: true })
+  inscricaoIds: string[];
+}
+
 export class SincronizarFiliadoDto {
   @ApiProperty({
     type: [String],

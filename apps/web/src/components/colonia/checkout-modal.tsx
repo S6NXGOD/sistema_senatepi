@@ -24,6 +24,7 @@ import {
 import {
   gerarComprovantePdf, montarTextoCompartilhamento, planoDoComprovante, ComprovanteInfo,
 } from '@/lib/colonia-comprovante';
+import { jaTemReservaNoErro } from '@/lib/colonia-conferencia';
 import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } from './comodidades';
 import { ComprovanteEmTela } from './comprovante-em-tela';
 
@@ -71,6 +72,7 @@ export function CheckoutModal({
   quartosDoLote = [],
   previa = false,
   variosSorteios = false,
+  avisoDaReserva = null,
   onClose,
   onReservado,
 }: {
@@ -91,6 +93,8 @@ export function CheckoutModal({
   previa?: boolean;
   /** A temporada tem sorteio em mais de um lote: a inscrição explica que dá para concorrer em vários. */
   variosSorteios?: boolean;
+  /** "É uma vaga por pessoa: com esta reserva você não participa do sorteio dos Lotes 1 e 4." */
+  avisoDaReserva?: string | null;
   onClose: () => void;
   onReservado: () => void;
 }) {
@@ -102,6 +106,8 @@ export function CheckoutModal({
   // pessoa decide — reservar e sair da fila, ou continuar no sorteio.
   const [naFila, setNaFila] = useState<number[] | null>(null);
   const sairDasFilas = useRef(false);
+  // Quem tem reserva não entra no sorteio: a recusa fica na tela, com o caminho.
+  const [jaTemReserva, setJaTemReserva] = useState<string | null>(null);
   // Depois do envio: as filas que deixou (reserva) ou em que também concorre (inscrição).
   const [recado, setRecado] = useState<string | null>(null);
   const {
@@ -206,6 +212,11 @@ export function CheckoutModal({
         setNaFila(filas);
         return;
       }
+      const recusa = tipo === 'SORTEIO' ? jaTemReservaNoErro(e) : null;
+      if (recusa) {
+        setJaTemReserva(recusa);
+        return;
+      }
       const msg = e?.response?.status === 429
         ? 'Muitas tentativas em pouco tempo. Aguarde um instante e tente novamente.'
         : e?.response?.data?.message ?? 'Não foi possível concluir. Tente novamente.';
@@ -284,10 +295,18 @@ export function CheckoutModal({
                     {opcao.detalhe && <p className="text-xs italic">{opcao.detalhe}</p>}
                   </>
                 )}
-                {tipo === 'SORTEIO' && variosSorteios && (
+                {tipo === 'RESERVA' && avisoDaReserva && (
+                  <p className="flex items-start gap-1.5 text-xs font-medium">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {avisoDaReserva}
+                  </p>
+                )}
+                {tipo === 'SORTEIO' && (
                   <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    Dá para se inscrever no sorteio de mais de um lote. Se for sorteado(a) em um, sai das outras filas.
+                    <span>
+                      Quem já tem reserva nesta temporada não participa do sorteio.
+                      {variosSorteios && ' Dá para se inscrever no sorteio de mais de um lote: se for sorteado(a) em um, sai das outras filas.'}
+                    </span>
                   </p>
                 )}
               </div>
@@ -390,7 +409,14 @@ export function CheckoutModal({
                 {errors.consentimentoLgpd && <p className="text-xs text-red-600">{errors.consentimentoLgpd.message}</p>}
               </div>
 
-              {naFila ? (
+              {jaTemReserva ? (
+                <div role="alert" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="flex items-start gap-2">
+                    <Ticket className="mt-0.5 h-4 w-4 shrink-0" /> <span>{jaTemReserva}</span>
+                  </p>
+                  <Button type="button" variant="outline" className="w-full" onClick={onClose}>Entendi</Button>
+                </div>
+              ) : naFila ? (
                 <div role="alert" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                   <p className="flex items-start gap-2">
                     <Ticket className="mt-0.5 h-4 w-4 shrink-0" />
