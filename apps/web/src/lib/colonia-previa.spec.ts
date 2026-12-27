@@ -7,8 +7,8 @@ import {
   rascunhoDaPrevia,
   type EntradaDaPrevia,
 } from './colonia-previa';
-import { DESENHO_JULHO, agruparEmCartoes, isoTeresina, type UnidadeConfig } from './colonia-temporada';
-import { lotesComSorteio, lotesDaFilaNoErro, lotesPorExtenso, vagaDoSorteioDe } from './colonia';
+import { DESENHO_JULHO, agruparEmCartoes, guardadasNoCartao, isoTeresina, palavrasDaTemporada, type UnidadeConfig } from './colonia-temporada';
+import { acomodacoesDaTemporada, lotesComSorteio, lotesDaFilaNoErro, lotesPorExtenso, quantosPorLote, vagaDoSorteioDe } from './colonia';
 
 /**
  * A prévia ao vivo (24/12/2026): o formulário da temporada vira a MESMA
@@ -201,6 +201,76 @@ describe('lote só de sorteio — "no fim de semana a modalidade é sorteio" (24
     expect(vagaDoSorteioDe(data, data.lotes[1].lote.id)).toBe('Quarto 6 (Ventilador)');
     expect(vagaDoSorteioDe(data)).toBe('Quarto 6 (Ventilador)');
     expect(lotesComSorteio(data)).toBe(2);
+  });
+});
+
+describe('o quarto reserva da diretoria não aparece na página (26/12/2026)', () => {
+  const QUARTO = palavrasDaTemporada(['Quarto']);
+  const seis = agruparEmCartoes(DESENHO_JULHO.map((u) => ({ ...u, comodidades: ['Ar-condicionado'], modoReserva: 'RESERVA_DIRETA' as const })));
+  const janeiro = [
+    { dataInicio: isoTeresina('2027-01-22', '14:00'), dataFim: isoTeresina('2027-01-24', '12:00'), sorteio: true },
+    { dataInicio: isoTeresina('2027-01-24', '14:00'), dataFim: isoTeresina('2027-01-26', '12:00') },
+  ];
+
+  it('temporada nova com 1 guardado: 5 no sorteio e 5 no link, em cada lote', () => {
+    const { data } = rascunhoDaPrevia(entrada({ unidades: guardadasNoCartao(seis, 'g1', 1), periodos: janeiro }), AGORA);
+    expect(data.lotes.map((l) => l.quartos.map((q) => q.nome))).toEqual([
+      ['Quarto 1', 'Quarto 2', 'Quarto 3', 'Quarto 4', 'Quarto 5'],
+      ['Quarto 1', 'Quarto 2', 'Quarto 3', 'Quarto 4', 'Quarto 5'],
+    ]);
+    expect([data.lotes[0].sorteioTotal, data.lotes[0].sorteioLivres, data.lotes[0].sorteioHabilitado]).toEqual([5, 5, true]);
+    expect(vagaDoSorteioDe(data, data.lotes[0].lote.id)).toBe('um dos 5 quartos do Lote 1');
+    expect(quantosPorLote(data.lotes, acomodacoesDaTemporada(data.lotes), QUARTO)).toBe('5 quartos em cada lote');
+    // A página não sabe que existe um guardado: o mesmo silêncio da API.
+    expect(JSON.stringify(data)).not.toContain('guardad');
+  });
+
+  it('a que já existe: guardado só nos lotes do painel, e o número é o de ANTES de renumerar pela data', () => {
+    // O lote 2 (gravado) agora vem antes do 1: a página os mostra renumerados, mas o guardado é do lote 1 gravado.
+    const periodos = [
+      { id: 'a', numero: 1, dataInicio: isoTeresina('2027-01-24', '14:00'), dataFim: isoTeresina('2027-01-26', '12:00') },
+      { id: 'b', numero: 2, dataInicio: isoTeresina('2027-01-22', '14:00'), dataFim: isoTeresina('2027-01-24', '12:00') },
+    ];
+    const unidades = seis.map((u) => ({ ...u, guardadaNos: u.numero === 6 ? [1] : [] }));
+    const { data } = rascunhoDaPrevia(entrada({ unidades, periodos }), AGORA);
+    expect(data.lotes.map((l) => [l.lote.numero, l.lote.dataInicio.slice(0, 10), l.quartos.length])).toEqual([
+      [1, '2027-01-22', 6],
+      [2, '2027-01-24', 5],
+    ]);
+    expect(quantosPorLote(data.lotes, acomodacoesDaTemporada(data.lotes), QUARTO)).toBe('até 6 quartos por lote');
+    expect(acomodacoesDaTemporada(data.lotes).map((q) => q.numero)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('todos guardados: o lote aparece esgotado, sem sorteio — e nada quebra', () => {
+    const { data } = rascunhoDaPrevia(entrada({ unidades: guardadasNoCartao(seis, 'g1', 6), periodos: janeiro }), AGORA);
+    for (const l of data.lotes)
+      expect([l.quartos.length, l.esgotado, l.sorteioHabilitado, l.sorteioTotal]).toEqual([0, true, false, 0]);
+    expect(vagaDoSorteioDe(data, data.lotes[0].lote.id)).toBeNull();
+    expect(acomodacoesDaTemporada(data.lotes)).toEqual([]);
+    const info = comprovanteDeExemplo(data, 'RESERVA', null, AGORA);
+    expect(info.acomodacao).toBeNull();
+    expect(planoDoComprovante(info, AGORA).protocolo).toBe('A1B2-C3D4');
+  });
+
+  it('sem as datas ainda, o lote de exemplo também não o mostra', () => {
+    const { data } = rascunhoDaPrevia(entrada({ unidades: guardadasNoCartao(seis, 'g1', 1), dataEscolhida: false }), AGORA);
+    expect(data.lotes[0].quartos).toHaveLength(5);
+  });
+
+  it('no alto da página: a acomodação que só um lote oferece aparece; "por sorteio" só se for nos lotes de sempre', () => {
+    const { data } = rascunhoDaPrevia(entrada({ unidades: seis, periodos: janeiro }), AGORA);
+    const [sorteio, direto] = data.lotes;
+    const sem6 = (l: (typeof data.lotes)[number]) => ({ ...l, quartos: l.quartos.filter((q) => q.numero !== 6) });
+    const frase = (lotes: typeof data.lotes) => quantosPorLote(lotes, acomodacoesDaTemporada(lotes), QUARTO);
+    // Guardado no lote de sorteio, ou no direto: nada some, e nada vira "por sorteio" na temporada inteira.
+    for (const lotes of [[sem6(sorteio), direto], [sorteio, sem6(direto)]]) {
+      expect(acomodacoesDaTemporada(lotes).map((q) => q.numero)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(frase(lotes)).toBe('até 6 quartos por lote');
+    }
+    // Só há lotes de sorteio: aí é de todos. E a vaga de sorteio de julho, num lote de sempre, continua dita.
+    expect(frase([sorteio])).toBe('6 quartos em cada lote, por sorteio');
+    const julho = { ...direto, quartos: direto.quartos.map((q) => (q.numero === 6 ? { ...q, modoReserva: 'SORTEIO_OU_MANUAL' as const } : q)) };
+    expect(frase([sorteio, julho])).toBe('6 quartos em cada lote, 1 por sorteio');
   });
 });
 

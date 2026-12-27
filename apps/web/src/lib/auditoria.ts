@@ -206,6 +206,9 @@ const NOME_DO_MODELO: Record<string, string> = {
   Colaborador: 'Colaborador',
   User: 'Usuário do sistema',
   ColoniaReserva: 'Reserva da colônia',
+  // 26/12/2026: o quarto reserva da diretoria (guardar e liberar); a temporada já auditava e saía crua.
+  ColoniaQuarto: 'Acomodação da colônia',
+  ColoniaTemporada: 'Temporada da colônia',
   AnexoDocumento: 'Anexo',
   // 13/09/2026: entidades novas do recadastro online (link preparado e resposta conferida).
   LinkRecadastramento: 'Link de recadastramento',

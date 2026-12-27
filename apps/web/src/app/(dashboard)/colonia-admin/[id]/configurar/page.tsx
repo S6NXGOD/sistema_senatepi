@@ -8,10 +8,10 @@ import { Card } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { FalhaAoCarregar } from '@/components/falha-ao-carregar';
 import {
-  AcaoDaFoto, CabecalhoDaTemporada, EstadoInicial, FormTemporada, SemPermissao, mensagemDaApi,
+  AcaoDaFoto, CabecalhoDaTemporada, EstadoInicial, FormTemporada, SemPermissao,
 } from '@/components/colonia/form-temporada';
 import {
-  ConfiguracaoTemporada, TemporadaPayload, atualizarTemporada, enviarFotoTemporada, getConfiguracao,
+  ConfiguracaoTemporada, TemporadaPayload, atualizarTemporada, enviarFotoTemporada, getConfiguracao, mensagemDaApi,
 } from '@/lib/colonia';
 import { unidadeDaConfiguracao } from '@/lib/colonia-temporada';
 import { formularioDaTemporada } from '@/lib/colonia-formulario';
@@ -109,7 +109,10 @@ function estadoDaTemporada(c: ConfiguracaoTemporada): EstadoInicial {
     localMapaUrl: t.localMapaUrl ?? '',
     unidadeNome: t.unidadeNome || 'Quarto',
     estruturaUnidade: t.estruturaUnidade ?? '',
-    unidades: [...c.unidades].sort((a, b) => a.numero - b.numero).map((u) => unidadeDaConfiguracao(u, t)),
+    // `guardadaNos` presente = já existe: guardar e liberar é no painel (a API
+    // anterior, na janela de troca, não o manda — e recusaria `guardada`).
+    unidades: [...c.unidades].sort((a, b) => a.numero - b.numero)
+      .map((u) => ({ ...unidadeDaConfiguracao(u, t), guardadaNos: u.guardadaNos ?? [] })),
     periodos: periodos.map((p) => ({
       id: p.id, numero: p.numero, dataInicio: p.dataInicio, dataFim: p.dataFim, travado: p.travado, sorteio: p.sorteio === true,
     })),

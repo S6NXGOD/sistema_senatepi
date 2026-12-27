@@ -15,11 +15,11 @@ import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  getDisponibilidade, getPrevia, lotesComSorteio, lotesPorExtenso, partesData, SECRETARIA, AVISO_NOSHOW_24H,
-  vagaDoSorteioDe, ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
+  acomodacoesDaTemporada, getDisponibilidade, getPrevia, lotesComSorteio, lotesPorExtenso, partesData, quantosPorLote,
+  SECRETARIA, AVISO_NOSHOW_24H, vagaDoSorteioDe, ApresentacaoTemporada, Disponibilidade, LocalTemporada, LoteDisp, QuartoDisp,
 } from '@/lib/colonia';
 import {
-  acomodacaoDe, contar, noitesEntre, opcoesDeAcomodacao, palavrasDaTemporada, rotuloNoites, tituloDoSorteio,
+  acomodacaoDe, noitesEntre, opcoesDeAcomodacao, palavrasDaTemporada, rotuloNoites, tituloDoSorteio,
   vagasDeSorteio, type OpcaoDeAcomodacao,
 } from '@/lib/colonia-temporada';
 import { CheckoutModal, TipoCheckout } from '@/components/colonia/checkout-modal';
@@ -292,11 +292,8 @@ export function VitrineDaColonia({ data, onEscolher, onVoltar, semDatas = false 
   semDatas?: boolean;
 }) {
   const temporada = data.temporada;
-  // A lista de acomodações é a mesma em todos os lotes: a de um lote de
-  // SEMPRE descreve a temporada (no lote só de sorteio todas são sorteadas, e
-  // a página diria "por sorteio" de todas). Só há lotes de sorteio? Ele mesmo.
-  const descreve = data.lotes.find((l) => !l.lote.sorteio) ?? data.lotes[0];
-  const opcoes = opcoesDoLote(descreve?.quartos ?? [], temporada);
+  // O que a temporada tem, somando o que cada lote oferece (ver a função).
+  const opcoes = opcoesDoLote(acomodacoesDaTemporada(data.lotes), temporada);
   // "seu chalé" quando todas são chalés; "sua acomodação" quando os tipos se misturam.
   const palavras = palavrasDaTemporada(opcoes.map((o) => o.tipo));
   // Os lotes só de sorteio (o fim de semana) e as vagas de sorteio dos outros
@@ -330,7 +327,7 @@ export function VitrineDaColonia({ data, onEscolher, onVoltar, semDatas = false 
       <LocalizacaoCard local={temporada.local} />
 
       {/* As acomodações: o que cada opção tem, antes de escolher o lote */}
-      <AcomodacoesCard opcoes={opcoes} />
+      <AcomodacoesCard opcoes={opcoes} lotes={data.lotes} />
 
       {/* Bom saber antes de ir — o que a diretoria escreveu (24/12/2026) */}
       <BomSaberCard avisos={temporada.avisos ?? []} />
@@ -529,7 +526,7 @@ function StatusBadge({ l }: { l: LoteDisp }) {
 // o que tem, quantas pessoas cabem e as camas.
 // ---------------------------------------------------------------------------
 
-function AcomodacoesCard({ opcoes }: { opcoes: Opcao[] }) {
+function AcomodacoesCard({ opcoes, lotes }: { opcoes: Opcao[]; lotes: LoteDisp[] }) {
   if (opcoes.length === 0) return null;
   return (
     <section aria-labelledby="titulo-acomodacoes" className="space-y-3">
@@ -539,7 +536,6 @@ function AcomodacoesCard({ opcoes }: { opcoes: Opcao[] }) {
       <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {opcoes.map((o) => {
           const Icone = iconeDoTipo(o.tipo);
-          const n = o.unidades.length;
           const palavras = palavrasDaTemporada([o.tipo]);
           return (
             <li key={o.chave} className="flex flex-col gap-2.5 rounded-xl border bg-card p-4">
@@ -550,8 +546,7 @@ function AcomodacoesCard({ opcoes }: { opcoes: Opcao[] }) {
                 <div className="min-w-0">
                   <h3 className="font-semibold leading-tight">{o.titulo}</h3>
                   <p className="text-xs text-muted-foreground">
-                    {contar(n, palavras)} em cada lote
-                    {o.sorteio > 0 && (o.sorteio === n ? ', por sorteio' : `, ${o.sorteio} por sorteio`)}
+                    {quantosPorLote(lotes, o.unidades, palavras)}
                   </p>
                 </div>
               </div>

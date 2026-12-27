@@ -2,8 +2,8 @@ import type { Disponibilidade, LoteDisp, QuartoDisp } from './colonia';
 import type { ComprovanteInfo } from './colonia-comprovante';
 import { formularioDaTemporada, respostasDeExemplo, type FormularioDaTemporada } from './colonia-formulario';
 import {
-  acomodacaoDe, isoTeresina, partesTeresina, problemasDosPeriodos, somarDias, temComodidade, unidadesParaSalvar,
-  type PeriodoConfig, type UnidadeConfig,
+  acomodacaoDe, guardadaNoLote, isoTeresina, partesTeresina, problemasDosPeriodos, somarDias, temComodidade,
+  unidadesParaSalvar, type PeriodoConfig, type UnidadeConfig,
 } from './colonia-temporada';
 
 /**
@@ -61,7 +61,8 @@ export interface RascunhoDaPrevia {
 
 /** O formulário da temporada → o que a página pública receberia da API. */
 export function rascunhoDaPrevia(e: EntradaDaPrevia, agora: Date = new Date()): RascunhoDaPrevia {
-  const quartos: QuartoDisp[] = unidadesParaSalvar(e.unidades).map((u) => ({
+  const unidades = unidadesParaSalvar(e.unidades);
+  const quartoDe = (u: UnidadeConfig): QuartoDisp => ({
     id: `previa-${u.numero}`,
     numero: u.numero,
     nome: u.nome,
@@ -74,7 +75,7 @@ export function rascunhoDaPrevia(e: EntradaDaPrevia, agora: Date = new Date()): 
     modoReserva: u.modoReserva,
     // Nada reservado ainda: toda de reserva direta está livre.
     disponivel: u.modoReserva === 'RESERVA_DIRETA',
-  }));
+  });
 
   // Os lotes que valem: com as duas datas certas, em ordem de data. Com
   // reserva, os números já saíram em comprovante e ficam; o novo ganha o
@@ -88,6 +89,8 @@ export function rascunhoDaPrevia(e: EntradaDaPrevia, agora: Date = new Date()): 
   const numerados = validos.map((p, i) => ({
     ...p,
     numero: algumTravado ? (p.id && p.numero ? p.numero : ++proximo) : i + 1,
+    // O que a diretoria guardou não chega à página — a API também não manda.
+    abertas: unidades.filter((u) => !guardadaNoLote(u, p)),
   }));
 
   // Sem lote ainda: um lote de exemplo (escondido na página) para o
@@ -95,13 +98,19 @@ export function rascunhoDaPrevia(e: EntradaDaPrevia, agora: Date = new Date()): 
   const semDatas = numerados.length === 0;
   const hoje = partesTeresina(agora.toISOString()).data;
   const lotes = semDatas
-    ? [{ numero: 1, dataInicio: isoTeresina(somarDias(hoje, 30), '14:00'), dataFim: isoTeresina(somarDias(hoje, 32), '12:00') }]
+    ? [{
+      numero: 1,
+      dataInicio: isoTeresina(somarDias(hoje, 30), '14:00'),
+      dataFim: isoTeresina(somarDias(hoje, 32), '12:00'),
+      abertas: unidades.filter((u) => !u.guardada),
+    }]
     : numerados;
 
   const lotesDisp: LoteDisp[] = lotes.map((p, i) => {
     // No lote só de sorteio (o fim de semana) toda acomodação é sorteada —
     // o mesmo `modoNoLote` do servidor, com nada ocupado.
     const soSorteio = 'sorteio' in p && p.sorteio === true;
+    const quartos = p.abertas.map(quartoDe);
     const doLote = soSorteio
       ? quartos.map((q) => ({ ...q, modoReserva: 'SORTEIO_OU_MANUAL' as const, disponivel: false }))
       : quartos;

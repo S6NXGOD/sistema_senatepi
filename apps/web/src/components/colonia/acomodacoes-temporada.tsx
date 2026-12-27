@@ -1,16 +1,17 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Check, Lock, Pencil, Plus, Shuffle, Ticket, Trash2, X } from 'lucide-react';
+import { Check, KeyRound, Lock, Pencil, Plus, Shuffle, Ticket, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import {
   COMODIDADES_SUGERIDAS, TIPOS_DE_ACOMODACAO, UnidadeConfig, alternarComodidade, cartoesDasUnidades, chaveDaCategoria, contar,
-  concluirNome, mudarCartao, nomeRepetido, normalizarTexto, novoCartao, ordenarComodidades, palavrasDaTemporada,
+  concluirNome, guardadasNoCartao, guardadoEm, mudarCartao, nomeRepetido, normalizarTexto, novoCartao, ordenarComodidades, palavrasDaTemporada,
   quantidadeNoCartao, removerCartao, renomearUnidade, resumoDasUnidades, separarUnidade, sorteioNoCartao, temComodidade,
-  titulosDasOpcoes, type CartaoDeAcomodacao,
+  titulosDasOpcoes, type CartaoDeAcomodacao, type PalavrasDaUnidade,
 } from '@/lib/colonia-temporada';
+import { guardadosDaConfiguracao } from '@/lib/colonia-guardados';
 import { Campo, Contador, Segmentado } from './campos-temporada';
 import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } from './comodidades';
 
@@ -32,6 +33,10 @@ import { ChipsDeComodidades, LinhaDasCamas, iconeDaComodidade, iconeDoTipo } fro
  * "Cada chalé pode ser de um jeito" (24/12/2026): o DETALHE ("de frente para
  * o mar") e o "Deixar uma diferente", que tira uma acomodação do cartão das
  * iguais para um cartão só dela.
+ *
+ * O QUARTO RESERVA (26/12/2026): "Destes, guardados" diz quantas NASCEM com a
+ * diretoria, fora do link e do sorteio. O que já existe se guarda e se libera
+ * no painel, lote a lote, com quem está na fila à vista — aqui só se lê.
  */
 export function AcomodacoesDaTemporada({ unidades, setUnidades }: {
   unidades: UnidadeConfig[];
@@ -51,7 +56,9 @@ export function AcomodacoesDaTemporada({ unidades, setUnidades }: {
       return j >= 0 && j < i ? titulos[j].titulo : null;
     });
   }, [cartoes, titulos]);
-  const temSorteio = unidades.some((u) => u.modoReserva === 'SORTEIO_OU_MANUAL');
+  const temSorteio = unidades.some((u) => !u.guardada && u.modoReserva === 'SORTEIO_OU_MANUAL');
+  const temGuardada = unidades.some((u) => u.guardada && !u.guardadaNos);
+  const palavras = palavrasDaTemporada(unidades.map((u) => u.tipo));
   const repetido = nomeRepetido(unidades);
 
   function alternarAberto(grupo: string, aberto?: boolean) {
@@ -118,6 +125,16 @@ export function AcomodacoesDaTemporada({ unidades, setUnidades }: {
           </span>
         </p>
       )}
+
+      {temGuardada && (
+        <p className="flex items-start gap-2 rounded-lg bg-purple-50 p-3 text-xs text-purple-900 dark:bg-purple-950/30 dark:text-purple-200">
+          <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {palavras.o.toUpperCase()} {palavras.singular} <strong>{guardadoEm(palavras)}</strong> não aparece no link nem entra no sorteio.
+            No painel da temporada, a diretoria aloca alguém ou libera, lote a lote.
+          </span>
+        </p>
+      )}
     </div>
   );
 }
@@ -142,8 +159,13 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
   const n = c.unidades.length;
   const palavras = palavrasDaTemporada([c.tipo]);
   const travado = c.travadas > 0;
-  const sorteioTravadas = c.unidades.filter((u) => u.travada && u.modoReserva === 'SORTEIO_OU_MANUAL').length;
-  const sorteioLivres = c.unidades.filter((u) => !u.travada).length;
+  // O sorteio é entre as que não estão guardadas para a diretoria.
+  const abertas = c.unidades.filter((u) => !u.guardada);
+  const sorteioTravadas = abertas.filter((u) => u.travada && u.modoReserva === 'SORTEIO_OU_MANUAL').length;
+  const sorteioLivres = abertas.filter((u) => !u.travada).length;
+  // Só as que este salvamento vai criar nascem guardadas; as outras, no painel.
+  const novas = c.unidades.filter((u) => !u.guardadaNos).length;
+  const guardadasDoPainel = c.unidades.filter((u) => u.guardada && u.guardadaNos).length;
   const mudar = (m: Parameters<typeof mudarCartao>[2]) => setUnidades((l) => mudarCartao(l, c.grupo, m));
 
   return (
@@ -158,6 +180,7 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
           <p className="text-xs text-muted-foreground">
             {contar(n, palavras)} em cada lote
             {c.sorteio > 0 && <> · <span className="text-amber-700 dark:text-amber-400">{c.sorteio === n ? 'todos por sorteio' : `${c.sorteio} por sorteio`}</span></>}
+            {c.guardadas > 0 && <> · <span className="text-purple-700 dark:text-purple-300">{c.guardadas} {guardadoEm(palavras, c.guardadas)} para a diretoria</span></>}
             {travado && <> · <Lock className="inline h-3 w-3" /> {c.travadas} com reserva</>}
           </p>
         </div>
@@ -193,12 +216,13 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
             />
           </Campo>
 
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-            <Campo rotulo={`Quantos ${palavras.plural}`} grupo>
+          {/* Lado a lado só onde "12 pessoas" cabe numa linha: do xl ao 2xl a prévia divide a tela com o formulário. */}
+          <div className={cn('grid grid-cols-2 gap-3', novas > 0 ? '2xl:grid-cols-4' : 'lg:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3')}>
+            <Campo rotulo={`Quantos ${palavras.plural}`} grupo className={cn(novas > 0 && 'col-span-2 sm:col-span-1')}>
               <Contador
                 rotulo={palavras.plural}
                 valor={n}
-                min={Math.max(1, c.travadas)}
+                min={Math.max(1, c.naoSaem)}
                 max={60 - (totalNaTemporada - n)}
                 onChange={(v) => setUnidades((l) => quantidadeNoCartao(l, c.grupo, v))}
               />
@@ -212,7 +236,18 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
                 onChange={(v) => setUnidades((l) => sorteioNoCartao(l, c.grupo, v))}
               />
             </Campo>
-            <Campo rotulo="Cabem até" dica="Em pessoas. Deixe em — para não dizer." grupo className="col-span-2 lg:col-span-1">
+            {novas > 0 && (
+              <Campo rotulo="Destes, guardados" dica="Para a diretoria: fora do link e do sorteio." grupo>
+                <Contador
+                  rotulo="guardados para a diretoria"
+                  valor={c.guardadas}
+                  min={guardadasDoPainel}
+                  max={guardadasDoPainel + novas}
+                  onChange={(v) => setUnidades((l) => guardadasNoCartao(l, c.grupo, v - guardadasDoPainel))}
+                />
+              </Campo>
+            )}
+            <Campo rotulo="Cabem até" dica="Em pessoas. Deixe em — para não dizer." grupo className={cn('col-span-2', novas > 0 ? 'sm:col-span-1' : 'lg:col-span-1 xl:col-span-2 2xl:col-span-1')}>
               <Contador
                 rotulo="pessoas"
                 valor={c.capacidade ?? 0}
@@ -223,6 +258,8 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
               />
             </Campo>
           </div>
+
+          {novas < n && <GuardadasNoPainel unidades={c.unidades} palavras={palavras} />}
 
           <OQueTem cartao={c} onMudar={(comodidades) => mudar({ comodidades })} />
 
@@ -245,8 +282,8 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={travado}
-                title={travado ? 'Tem reserva: não sai da temporada' : undefined}
+                disabled={c.naoSaem > 0}
+                title={travado ? 'Tem reserva: não sai da temporada' : c.naoSaem > 0 ? 'Guardado para a diretoria: libere no painel antes' : undefined}
                 onClick={() => setUnidades((l) => removerCartao(l, c.grupo))}
               >
                 <Trash2 className="h-4 w-4" /> Tirar {n === 1 ? `este ${palavras.singular}` : `estes ${n} ${palavras.plural}`}
@@ -256,6 +293,21 @@ function CartaoDaAcomodacao({ cartao: c, titulo, igualA, aberto, unico, totalNaT
         </div>
       )}
     </li>
+  );
+}
+
+/** As que já existem: o que está guardado, em que lotes — e onde se muda isso. */
+function GuardadasNoPainel({ unidades, palavras }: { unidades: UnidadeConfig[]; palavras: PalavrasDaUnidade }) {
+  const frase = guardadosDaConfiguracao(unidades);
+  return (
+    <p className="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      <KeyRound className="mt-px h-3.5 w-3.5 shrink-0 text-purple-700 dark:text-purple-300" />
+      <span className="min-w-0">
+        {frase
+          ? <>Guardado para a diretoria: <strong className="text-foreground">{frase}</strong>. Para guardar ou liberar, use o painel da temporada.</>
+          : <>Quer guardar {palavras.um} {palavras.singular} para a diretoria? É no painel da temporada, lote a lote.</>}
+      </span>
+    </p>
   );
 }
 
@@ -392,7 +444,9 @@ function NomesEmLinha({ unidades }: { unidades: UnidadeConfig[] }) {
       {unidades.map((u, i) => (
         <span key={u.numero} className="inline-flex items-center gap-0.5">
           {u.nome}
-          {u.modoReserva === 'SORTEIO_OU_MANUAL' && <Ticket className="h-3 w-3 text-amber-600" aria-label="por sorteio" />}
+          {u.guardada
+            ? <KeyRound className="h-3 w-3 text-purple-700 dark:text-purple-300" aria-label="guardado para a diretoria" />
+            : u.modoReserva === 'SORTEIO_OU_MANUAL' && <Ticket className="h-3 w-3 text-amber-600" aria-label="por sorteio" />}
           {u.travada && <Lock className="h-3 w-3" aria-label="tem reserva" />}
           {i < unidades.length - 1 && <span aria-hidden>·</span>}
         </span>
@@ -430,7 +484,9 @@ function NomesDasUnidades({ unidades, palavras, setUnidades }: {
               onChange={(e) => setUnidades((l) => renomearUnidade(l, u.numero, e.target.value))}
               onBlur={() => setUnidades((l) => concluirNome(l, u.numero))}
             />
-            {u.modoReserva === 'SORTEIO_OU_MANUAL' && (
+            {u.guardada ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-purple-700 dark:text-purple-300"><KeyRound className="h-3.5 w-3.5" /> diretoria</span>
+            ) : u.modoReserva === 'SORTEIO_OU_MANUAL' && (
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400"><Ticket className="h-3.5 w-3.5" /> sorteio</span>
             )}
             {u.travada && <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"><Lock className="h-3.5 w-3.5" /> reserva</span>}

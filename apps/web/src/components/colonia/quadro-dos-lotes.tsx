@@ -1,10 +1,10 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Ticket } from 'lucide-react';
+import { KeyRound, Ticket } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
-  PalavrasDaUnidade, PeriodoConfig, UnidadeConfig, contar, momentoCurto, quadroDosLotes, rotuloCurto,
+  PalavrasDaUnidade, PeriodoConfig, UnidadeConfig, contar, guardadaNoLote, momentoCurto, quadroDosLotes, rotuloCurto,
 } from '@/lib/colonia-temporada';
 
 /**
@@ -15,7 +15,8 @@ import {
  * em colunas, os lotes na faixa de cima e, embaixo, uma linha por quarto —
  * cada barrinha é uma reserva. Sai às 12h e entra às 14h deixa um fio entre
  * as barras (a posição leva a hora); lote por cima do outro desce uma faixa e
- * acende, para nenhuma barra esconder a outra.
+ * acende, para nenhuma barra esconder a outra. A barrinha roxa é a acomodação
+ * guardada para a diretoria naquele lote (26/12/2026).
  */
 
 const ALTURA_DA_FAIXA = 28; // px
@@ -35,9 +36,11 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
   const linhas = unidades.slice(0, MAX_LINHAS);
   const resto = unidades.length - linhas.length;
   const total = periodos.length * unidades.length;
-  // Por sorteio: todas as do lote de sorteio + as de sorteio dos outros lotes.
-  const deSorteioNoLoteDireto = unidades.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
-  const porSorteio = periodos.reduce((n, p) => n + (p.sorteio ? unidades.length : deSorteioNoLoteDireto), 0);
+  // Por sorteio: todas as do lote de sorteio + as de sorteio dos outros lotes — menos as guardadas.
+  const guardadas = periodos.reduce((n, p) => n + unidades.filter((u) => guardadaNoLote(u, p)).length, 0);
+  const porSorteio = periodos.reduce(
+    (n, p) => n + unidades.filter((u) => !guardadaNoLote(u, p) && (p.sorteio || u.modoReserva === 'SORTEIO_OU_MANUAL')).length, 0,
+  );
   const algumLoteDeSorteio = periodos.some((p) => p.sorteio);
   const larguraDa = (b: { inicio: number; fim: number }) => ({
     left: `${b.inicio * 100}%`,
@@ -60,7 +63,9 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
                 {/* "Chalé 2" no computador; "C2" no celular, onde a coluna é estreita */}
                 <span className="sm:hidden">{rotuloCurto(u.nome)}</span>
                 <span className="hidden truncate sm:inline">{u.nome}</span>
-                {u.modoReserva === 'SORTEIO_OU_MANUAL' && <Ticket className="h-2.5 w-2.5 shrink-0" />}
+                {u.guardada
+                  ? <KeyRound className="h-2.5 w-2.5 shrink-0 text-purple-700 dark:text-purple-300" />
+                  : u.modoReserva === 'SORTEIO_OU_MANUAL' && <Ticket className="h-2.5 w-2.5 shrink-0" />}
               </div>
             ))}
           </div>
@@ -121,9 +126,11 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
                       'absolute top-1 h-2 rounded-full',
                       b.sobreposta
                         ? 'bg-red-300 dark:bg-red-800'
-                        : periodos[b.indice]?.sorteio
-                          ? k % 2 ? 'bg-amber-300 dark:bg-amber-700' : 'bg-amber-400'
-                          : k % 2 ? 'bg-brand-300 dark:bg-brand-700' : 'bg-brand-500',
+                        : guardadaNoLote(u, periodos[b.indice])
+                          ? 'bg-purple-400 dark:bg-purple-500'
+                          : periodos[b.indice].sorteio
+                            ? k % 2 ? 'bg-amber-300 dark:bg-amber-700' : 'bg-amber-400'
+                            : k % 2 ? 'bg-brand-300 dark:bg-brand-700' : 'bg-brand-500',
                     )}
                     style={larguraDa(b)}
                   />
@@ -140,10 +147,17 @@ export function QuadroDosLotes({ periodos, rotulos, unidades, palavras }: {
           {total === 1 ? 'reserva' : 'reservas'}
         </strong>
         {resto > 0 ? ` (o quadro mostra ${MAX_LINHAS}; os outros ${resto} são iguais).` : '.'}
-        {porSorteio > 0 && (
+        {(guardadas > 0 || porSorteio > 0) && (
           <>
-            {' '}Dessas, <strong className="text-amber-700 dark:text-amber-400">{porSorteio} por sorteio</strong>
-            {algumLoteDeSorteio ? ' (em âmbar, os lotes de sorteio).' : '.'}
+            {' '}Dessas,{' '}
+            {guardadas > 0 && (
+              <strong className="text-purple-700 dark:text-purple-300">
+                {guardadas} {guardadas === 1 ? 'guardada' : 'guardadas'} para a diretoria
+              </strong>
+            )}
+            {guardadas > 0 && porSorteio > 0 && ' e '}
+            {porSorteio > 0 && <strong className="text-amber-700 dark:text-amber-400">{porSorteio} por sorteio</strong>}
+            {porSorteio > 0 && algumLoteDeSorteio ? ' (em âmbar, os lotes de sorteio).' : '.'}
           </>
         )}
       </figcaption>

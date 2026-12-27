@@ -1,7 +1,9 @@
 import {
   FORMACAO_LABEL, acomodacaoDoOcupante, formatarDataHoraLote, mascaraCpf,
-  type ApresentacaoTemporada, type LotePainel, type Ocupante,
+  type ApresentacaoTemporada, type LotePainel, type Ocupante, type QuartoPainel,
 } from './colonia';
+import { guardadosLivres } from './colonia-guardados';
+import { acomodacaoDe, type DescricaoDaUnidade } from './colonia-temporada';
 import {
   VERDE, CINZA, MARGEM, carregarLogo, desenharCabecalhoSync, desenharRodapeGeracao,
 } from './pdf-institucional';
@@ -13,19 +15,18 @@ function origemLabel(o: Ocupante): string {
   return o.alocacaoManual ? 'Manual' : o.origem === 'SORTEIO' ? 'Sorteio' : 'Direta';
 }
 type TemporadaDoRelatorio = Pick<ApresentacaoTemporada, 'unidadeNome' | 'estrutura'> | null | undefined;
+type LoteDoRelatorio = Pick<LotePainel, 'ocupacao'> & { quartos: readonly QuartoPainel[] };
 
 /**
  * "Chalé 3 · Ar-condicionado, TV" — o nome e o que tem (julho: "Quarto 6 ·
  * Ventilador"). Dois itens bastam para a recepção saber qual é qual.
  */
 export function quartoLabel(o: Ocupante, temporada: TemporadaDoRelatorio): string {
-  const d = acomodacaoDoOcupante(o, temporada);
-  return d.comodidades.length ? `${d.nome} · ${d.comodidades.slice(0, 2).join(', ')}` : d.nome;
+  return comOQueTem(acomodacaoDoOcupante(o, temporada));
 }
 
-/** Na ordem das acomodações: a lista de conferência segue os quartos, não a hora da reserva. */
-function emOrdem(ocupacao: Ocupante[]): Ocupante[] {
-  return [...ocupacao].sort((a, b) => a.quartoNumero - b.quartoNumero);
+function comOQueTem(d: DescricaoDaUnidade): string {
+  return d.comodidades.length ? `${d.nome} · ${d.comodidades.slice(0, 2).join(', ')}` : d.nome;
 }
 
 interface OpcoesRelatorio {
@@ -80,30 +81,12 @@ async function construir(opts: OpcoesRelatorio): Promise<void> {
 
 /** Relatório completo: todos os hóspedes de todos os lotes da campanha. */
 export async function gerarRelatorioCompletoPdf(campanha: string, lotes: LotePainel[], temporada?: TemporadaDoRelatorio): Promise<void> {
-  let total = 0;
-  const body: any[] = [];
-  lotes.forEach((l) => {
-    emOrdem(l.ocupacao).forEach((o) => {
-      total += 1;
-      body.push([
-        String(l.lote.numero),
-        quartoLabel(o, temporada),
-        o.nomeCompleto,
-        mascaraCpf(o.cpf),
-        o.coren ?? '—',
-        FORMACAO_LABEL[o.formacao],
-        o.telefone,
-        origemLabel(o),
-        '',
-      ]);
-    });
-  });
   await construir({
     titulo: 'Relatório de Hóspedes',
     subtitulo: campanha,
-    totalLabel: `Total de hóspedes: ${total}`,
+    totalLabel: `Total de hóspedes: ${lotes.reduce((n, l) => n + l.ocupacao.length, 0)}`,
     head: ['Lote', 'Acomodação', 'Nome', 'CPF', 'COREN', 'Profissão', 'Telefone', 'Origem', 'Presença'],
-    body,
+    body: linhasDaTemporada(lotes, temporada),
     arquivo: `relatorio-colonia-${slug(campanha)}.pdf`,
   });
 }
@@ -114,18 +97,34 @@ export function subtituloDoLote(campanha: string, lote: Pick<LotePainel, 'lote'>
   return `${campanha} — Lote ${lote.lote.numero} · Check-in ${formatarDataHoraLote(lote.lote.dataInicio)} · Check-out ${formatarDataHoraLote(lote.lote.dataFim)}`;
 }
 
+/**
+ * As linhas da lista de conferência, na ordem dos quartos (e não da reserva):
+ * os hóspedes e o quarto GUARDADO para a diretoria (26/12/2026). Sem a linha, a
+ * recepção o veria como vago e o daria a outra pessoa. Para quem é não vai: o
+ * papel circula, e a observação é só do painel.
+ */
+export function linhasDoLote(lote: LoteDoRelatorio, temporada?: TemporadaDoRelatorio): string[][] {
+  const hospedes = lote.ocupacao.map((o) => ({
+    numero: o.quartoNumero,
+    linha: [
+      quartoLabel(o, temporada), o.nomeCompleto, mascaraCpf(o.cpf), o.coren ?? '—', FORMACAO_LABEL[o.formacao], o.telefone, origemLabel(o), '',
+    ],
+  }));
+  const guardados = guardadosLivres(lote.quartos).map((q) => ({
+    numero: q.numero,
+    linha: [comOQueTem(acomodacaoDe(q, temporada)), 'Guardado para a diretoria', '—', '—', '—', '—', '—', ''],
+  }));
+  return [...hospedes, ...guardados].sort((a, b) => a.numero - b.numero).map((x) => x.linha);
+}
+
+/** O relatório completo é a mesma lista, lote a lote, com o número do lote na frente. */
+export function linhasDaTemporada(lotes: readonly (LoteDoRelatorio & Pick<LotePainel, 'lote'>)[], temporada?: TemporadaDoRelatorio): string[][] {
+  return lotes.flatMap((l) => linhasDoLote(l, temporada).map((linha) => [String(l.lote.numero), ...linha]));
+}
+
 /** Relatório de um lote específico (ideal para a conferência física no check-in). */
 export async function gerarRelatorioLotePdf(campanha: string, lote: LotePainel, temporada?: TemporadaDoRelatorio): Promise<void> {
-  const body = emOrdem(lote.ocupacao).map((o) => [
-    quartoLabel(o, temporada),
-    o.nomeCompleto,
-    mascaraCpf(o.cpf),
-    o.coren ?? '—',
-    FORMACAO_LABEL[o.formacao],
-    o.telefone,
-    origemLabel(o),
-    '',
-  ]);
+  const body = linhasDoLote(lote, temporada);
   await construir({
     titulo: `Relatório do Lote ${lote.lote.numero}`,
     subtitulo: subtituloDoLote(campanha, lote),

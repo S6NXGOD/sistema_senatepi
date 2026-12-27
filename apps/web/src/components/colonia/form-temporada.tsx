@@ -265,6 +265,8 @@ export function FormTemporada({
             // Ausente = sem detalhe (o servidor grava nulo).
             ...(detalhe ? { detalhe } : {}),
             modoReserva: u.modoReserva,
+            // Nasce guardada para a diretoria no que este salvamento criar; ausente = aberta.
+            ...(u.guardada ? { guardada: true as const } : {}),
           };
         }),
       },
@@ -516,12 +518,6 @@ export function FormTemporada({
 // ---------------------------------------------------------------------------
 // Partes que as duas páginas (Nova e Configurar) usam
 // ---------------------------------------------------------------------------
-
-/** A frase que o servidor mandou (as do DTO e as das travas já são humanas). */
-export function mensagemDaApi(e: unknown, padrao: string): string {
-  const msg = (e as { response?: { data?: { message?: string | string[] } } } | null)?.response?.data?.message;
-  return (Array.isArray(msg) ? msg[0] : msg) || padrao;
-}
 
 export function CabecalhoDaTemporada({ voltarHref, migalha, titulo, subtitulo }: {
   voltarHref: string; migalha: string; titulo: string; subtitulo?: string;

@@ -51,6 +51,14 @@ export interface UnidadeConfig {
    * novo: o cadeado é do que estava GRAVADO, não do que está na tela.
    */
   comodidadesGravadas?: string[];
+  /**
+   * O quarto reserva da diretoria (26/12/2026): nasce guardado — fora do link e
+   * do sorteio — nos lotes que este salvamento CRIAR. Nos que já existem,
+   * guardar e liberar é no painel, com quem está na fila à vista.
+   */
+  guardada?: boolean;
+  /** Os lotes (números) em que JÁ está guardada; AUSENTE = acomodação nova, ainda não gravada. */
+  guardadaNos?: number[];
 }
 
 /** O que a acomodação é, como a API manda (a de julho de 2026 vem resolvida). */
@@ -772,6 +780,11 @@ export function contar(n: number, p: Pick<PalavrasDaUnidade, 'singular' | 'plura
   return `${n} ${n === 1 ? p.singular : p.plural}`;
 }
 
+/** "guardado", "guardados", "guardada"… — todo tipo é masculino; "acomodação" (tipos misturados), não. */
+export function guardadoEm(p: Pick<PalavrasDaUnidade, 'o'>, n = 1): string {
+  return `guardad${p.o}${n === 1 ? '' : 's'}`;
+}
+
 // ---- Títulos das opções: "Quarto com ar-condicionado", "Chalé para 6 pessoas" ----
 
 export interface TituloDaOpcao {
@@ -846,14 +859,17 @@ export interface OpcaoDeAcomodacao<T> {
   detalhe: string | null;
   /** As acomodações desta opção, por número. */
   unidades: T[];
+  /** Quantas por sorteio — sem as guardadas. */
   sorteio: number;
+  /** Quantas nascem guardadas para a diretoria (só no formulário: a página pública não as recebe). */
+  guardadas: number;
 }
 
 /**
  * As acomodações agrupadas em OPÇÕES (o que o filiado escolhe), na ordem do
  * menor número de cada uma. `descrever` diz o que cada acomodação é.
  */
-export function opcoesDeAcomodacao<T extends { numero: number; modoReserva: ModoReserva | string }>(
+export function opcoesDeAcomodacao<T extends { numero: number; modoReserva: ModoReserva | string; guardada?: boolean }>(
   lista: readonly T[],
   descrever: (u: T) => DescricaoDaUnidade,
 ): OpcaoDeAcomodacao<T>[] {
@@ -865,13 +881,14 @@ export function opcoesDeAcomodacao<T extends { numero: number; modoReserva: Modo
     if (!o) {
       o = {
         chave, tipo: d.tipo, comodidades: d.comodidades, capacidade: d.capacidade, camas: d.camas, detalhe: d.detalhe || null,
-        unidades: [], sorteio: 0, nomes: [],
+        unidades: [], sorteio: 0, guardadas: 0, nomes: [],
       };
       mapa.set(chave, o);
     }
     o.unidades.push(u);
     o.nomes.push(d.nome);
-    if (u.modoReserva === 'SORTEIO_OU_MANUAL') o.sorteio += 1;
+    if (u.guardada) o.guardadas += 1;
+    else if (u.modoReserva === 'SORTEIO_OU_MANUAL') o.sorteio += 1;
   }
   const opcoes = [...mapa.values()];
   const titulos = titulosDasOpcoes(opcoes);
@@ -887,10 +904,15 @@ export function resumoDasUnidades(lista: readonly UnidadeConfig[]): string {
   const opcoes = opcoesDeAcomodacao(lista, (u) => ({ ...u, camas: u.camas || null, detalhe: u.detalhe || null }));
   const partes = opcoes.map((o) => {
     const n = o.unidades.length;
-    const sorteio = o.sorteio === 0 ? '' : o.sorteio === n ? ' (por sorteio)' : ` (${o.sorteio} por sorteio)`;
+    const g = `${guardadoEm({ o: 'o' }, o.guardadas)} para a diretoria`;
+    const jeitos = [
+      o.sorteio === 0 ? null : o.sorteio === n ? 'por sorteio' : `${o.sorteio} por sorteio`,
+      o.guardadas === 0 ? null : o.guardadas === n ? g : `${o.guardadas} ${g}`,
+    ].filter(Boolean);
+    const como = jeitos.length ? ` (${jeitos.join(', ')})` : '';
     // A opção de uma só, chamada pelo nome dela ("Chalé 3"), não ganha número na frente.
-    if (n === 1 && o.titulo === o.unidades[0].nome.trim()) return `${o.titulo}${sorteio}`;
-    return `${n} ${tituloNoPlural(o.titulo, o.tipo, n)}${sorteio}`;
+    if (n === 1 && o.titulo === o.unidades[0].nome.trim()) return `${o.titulo}${como}`;
+    return `${n} ${tituloNoPlural(o.titulo, o.tipo, n)}${como}`;
   });
   const lista_ = partes.length > 1 ? `${partes.slice(0, -1).join(', ')} e ${partes[partes.length - 1]}` : partes[0];
   return opcoes.length > 1 ? `${lista.length} em cada lote: ${lista_}.` : `Em cada lote: ${lista_}.`;
@@ -907,12 +929,21 @@ export function nomeAutomatico(nome: string, tipo: string): boolean {
 }
 
 /**
- * Números das acomodações: em sequência enquanto nada tem reserva (é
- * rascunho); com reserva, os números que já saíram em comprovante ficam e as
- * novas entram depois do maior.
+ * Não sai da temporada, nem troca de número: a que tem reserva e a que está
+ * guardada para a diretoria em algum lote — tirá-la levaria a vaga junto (o
+ * servidor recusa: libera-se no painel antes).
  */
-export function renumerar<T extends { numero: number; travada?: boolean }>(unidades: T[]): T[] {
-  if (!unidades.some((u) => u.travada)) return unidades.map((u, i) => ({ ...u, numero: i + 1 }));
+function naoSai(u: { travada?: boolean; guardadaNos?: readonly number[] }): boolean {
+  return !!u.travada || !!u.guardadaNos?.length;
+}
+
+/**
+ * Números das acomodações: em sequência enquanto nada tem reserva (é
+ * rascunho); com reserva — ou quarto guardado no painel —, os números que já
+ * saíram em comprovante ficam e as novas entram depois do maior.
+ */
+export function renumerar<T extends { numero: number; travada?: boolean; guardadaNos?: readonly number[] }>(unidades: T[]): T[] {
+  if (!unidades.some(naoSai)) return unidades.map((u, i) => ({ ...u, numero: i + 1 }));
   const usados = new Set<number>();
   const fixas = unidades.filter((u) => u.travada || u.numero > 0);
   let maior = Math.max(0, ...fixas.map((u) => u.numero));
@@ -937,7 +968,7 @@ export function renumerar<T extends { numero: number; travada?: boolean }>(unida
 export function arrumarUnidades(unidades: UnidadeConfig[]): UnidadeConfig[] {
   const numeradas = renumerar(unidades);
   const proprio = (u: UnidadeConfig) => !!u.nomeProprio || !nomeAutomatico(u.nome, u.tipo);
-  const rascunho = !numeradas.some((u) => u.travada);
+  const rascunho = !numeradas.some(naoSai);
   const fica = (u: UnidadeConfig) => (rascunho ? proprio(u) : !!u.nome.trim());
   const usados = new Set(numeradas.filter(fica).map((u) => normalizarTexto(u.nome)));
   const posicao = new Map<string, number>();
@@ -982,9 +1013,14 @@ export interface CartaoDeAcomodacao {
   camas: string;
   detalhe: string;
   unidades: UnidadeConfig[];
+  /** Quantas por sorteio — sem as guardadas para a diretoria. */
   sorteio: number;
+  /** Quantas nascem guardadas para a diretoria (26/12/2026). */
+  guardadas: number;
   /** Quantas têm reserva: não saem, não mudam de tipo nem de nome. */
   travadas: number;
+  /** Quantas não podem sair: as com reserva e as guardadas em algum lote (libera-se no painel antes). */
+  naoSaem: number;
   /** O que as travadas já têm: dá para acrescentar, não tirar. */
   comodidadesTravadas: string[];
 }
@@ -997,12 +1033,14 @@ export function cartoesDasUnidades(unidades: readonly UnidadeConfig[]): CartaoDe
     if (!c) {
       c = {
         grupo, tipo: u.tipo, comodidades: u.comodidades, capacidade: u.capacidade, camas: u.camas, detalhe: u.detalhe ?? '',
-        unidades: [], sorteio: 0, travadas: 0, comodidadesTravadas: [],
+        unidades: [], sorteio: 0, guardadas: 0, travadas: 0, naoSaem: 0, comodidadesTravadas: [],
       };
       mapa.set(grupo, c);
     }
     c.unidades.push(u);
-    if (u.modoReserva === 'SORTEIO_OU_MANUAL') c.sorteio += 1;
+    if (u.guardada) c.guardadas += 1;
+    else if (u.modoReserva === 'SORTEIO_OU_MANUAL') c.sorteio += 1;
+    if (naoSai(u)) c.naoSaem += 1;
     if (u.travada) {
       c.travadas += 1;
       c.comodidadesTravadas = limparComodidades([...c.comodidadesTravadas, ...(u.comodidadesGravadas ?? u.comodidades)]);
@@ -1035,8 +1073,8 @@ export function mudarCartao(unidades: UnidadeConfig[], grupo: string, mudanca: M
 /**
  * Quantas acomodações o cartão tem. As novas copiam o cartão e entram como
  * reserva direta, antes das de sorteio; ao diminuir, saem primeiro as de
- * reserva direta do fim (a quantidade do sorteio não muda sem ninguém pedir)
- * e nunca uma que tem reserva.
+ * reserva direta do fim (a quantidade do sorteio não muda sem ninguém pedir),
+ * por último a guardada para a diretoria, e nunca uma que tem reserva.
  */
 export function quantidadeNoCartao(unidades: UnidadeConfig[], grupo: string, quantidade: number): UnidadeConfig[] {
   const doCartao = unidades.filter((u) => u.grupo === grupo);
@@ -1052,18 +1090,19 @@ export function quantidadeNoCartao(unidades: UnidadeConfig[], grupo: string, qua
     const depoisDe = ultimaDireta >= 0 ? ultimaDireta : unidades.findIndex((u) => u.grupo === grupo) - 1;
     return arrumarUnidades([...unidades.slice(0, depoisDe + 1), ...novas, ...unidades.slice(depoisDe + 1)]);
   }
-  const livres = doCartao.filter((u) => !u.travada);
+  const livres = doCartao.filter((u) => !naoSai(u));
   const ordem = [
-    ...livres.filter((u) => u.modoReserva === 'RESERVA_DIRETA').reverse(),
-    ...livres.filter((u) => u.modoReserva !== 'RESERVA_DIRETA').reverse(),
+    ...livres.filter((u) => !u.guardada && u.modoReserva === 'RESERVA_DIRETA').reverse(),
+    ...livres.filter((u) => !u.guardada && u.modoReserva !== 'RESERVA_DIRETA').reverse(),
+    ...livres.filter((u) => u.guardada).reverse(),
   ];
   const saem = new Set(ordem.slice(0, doCartao.length - quantidade));
   return arrumarUnidades(unidades.filter((u) => !saem.has(u)));
 }
 
-/** Quantas do cartão ficam para o sorteio — as do fim; a que tem reserva não muda. */
+/** Quantas do cartão ficam para o sorteio — as do fim; a que tem reserva não muda, e a guardada não entra na conta. */
 export function sorteioNoCartao(unidades: UnidadeConfig[], grupo: string, quantas: number): UnidadeConfig[] {
-  const doCartao = unidades.filter((u) => u.grupo === grupo);
+  const doCartao = unidades.filter((u) => u.grupo === grupo && !u.guardada);
   const atual = doCartao.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
   const trocar = new Set<UnidadeConfig>();
   if (quantas > atual)
@@ -1079,6 +1118,64 @@ export function sorteioNoCartao(unidades: UnidadeConfig[], grupo: string, quanta
   const ordenado = [...doGrupo.filter((u) => u.modoReserva === 'RESERVA_DIRETA'), ...doGrupo.filter((u) => u.modoReserva !== 'RESERVA_DIRETA')];
   let k = 0;
   return arrumarUnidades(lista.map((u) => (u.grupo === grupo ? ordenado[k++] : u)));
+}
+
+/**
+ * Quantas do cartão nascem guardadas para a diretoria (26/12/2026) — as do fim:
+ * antes as de reserva direta, para não encolher o sorteio sem ninguém pedir.
+ * Cada uma continua com o jeito que tinha: liberada, volta a ser o que era. Só
+ * as que este salvamento vai criar; as que já existem se guardam no painel.
+ */
+export function guardadasNoCartao(unidades: UnidadeConfig[], grupo: string, quantas: number): UnidadeConfig[] {
+  const novas = unidades.filter((u) => u.grupo === grupo && !u.guardadaNos);
+  const direta = (u: UnidadeConfig) => u.modoReserva === 'RESERVA_DIRETA';
+  const guardadas = novas.filter((u) => u.guardada);
+  const abertas = novas.filter((u) => !u.guardada);
+  const mudam = new Set(
+    quantas > guardadas.length
+      ? [...abertas.filter(direta).reverse(), ...abertas.filter((u) => !direta(u)).reverse()].slice(0, quantas - guardadas.length)
+      // Na volta, a última a entrar é a primeira a sair.
+      : [...guardadas.filter((u) => !direta(u)), ...guardadas.filter(direta)].slice(0, guardadas.length - quantas),
+  );
+  return mudam.size ? unidades.map((u) => (mudam.has(u) ? { ...u, guardada: !u.guardada } : u)) : unidades;
+}
+
+/** Esta acomodação está — ou vai nascer — guardada para a diretoria neste lote? */
+export function guardadaNoLote(
+  u: Pick<UnidadeConfig, 'guardada' | 'guardadaNos'>, p: Pick<PeriodoConfig, 'id' | 'numero'>,
+): boolean {
+  // Lote e acomodação que já existem: vale o que está no painel, lote a lote.
+  if (p.id && p.numero && u.guardadaNos) return u.guardadaNos.includes(p.numero);
+  return !!u.guardada;
+}
+
+/**
+ * Como se reserva UM lote, em uma frase — já sem o que a diretoria guardou:
+ * "Os 6 quartos deste lote vão a sorteio — a fila abre junto com o link."
+ */
+export function explicacaoDoLote(
+  p: Pick<PeriodoConfig, 'id' | 'numero' | 'sorteio'>, unidades: readonly UnidadeConfig[], palavras: PalavrasDaUnidade,
+): string {
+  const total = unidades.length;
+  const abertas = unidades.filter((u) => !guardadaNoLote(u, p));
+  const n = abertas.length;
+  const g = total - n;
+  const inicial = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+  const todas = total === 1 ? `${inicial(palavras.o)} ${palavras.singular} deste lote` : `${inicial(palavras.os)} ${contar(total, palavras)} deste lote`;
+
+  if (g > 0 && n === 0) return `${todas} ${total === 1 ? 'fica' : 'ficam'} com a diretoria: nada vai ao link.`;
+  if (p.sorteio) {
+    const vao = g === 0
+      ? `${todas} ${total === 1 ? 'vai' : 'vão'} a sorteio`
+      : `${contar(n, palavras)} deste lote ${n === 1 ? 'vai' : 'vão'} a sorteio e ${g} ${g === 1 ? 'fica' : 'ficam'} com a diretoria`;
+    return `${vao} — a fila abre junto com o link.`;
+  }
+  const porSorteio = abertas.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
+  const mais = [
+    porSorteio > 0 && `${porSorteio} por sorteio quando as diretas acabarem`,
+    g > 0 && `${g} ${guardadoEm(palavras, g)} para a diretoria`,
+  ].filter(Boolean);
+  return `Pelo formulário, por ordem de chegada${mais.length ? `; ${mais.join(' e ')}` : ''}.`;
 }
 
 /** Um cartão novo: um tipo que ainda não está na temporada, uma acomodação, nada marcado. */
@@ -1117,9 +1214,9 @@ export function separarUnidade(unidades: UnidadeConfig[], numero: number): { uni
   return { unidades: arrumarUnidades([...sem.slice(0, ultimaDoCartao + 1), separada, ...sem.slice(ultimaDoCartao + 1)]), grupo };
 }
 
-/** Tira o cartão — menos as acomodações que têm reserva, que não saem. */
+/** Tira o cartão — menos as acomodações que não saem: com reserva, ou guardadas em algum lote. */
 export function removerCartao(unidades: UnidadeConfig[], grupo: string): UnidadeConfig[] {
-  return arrumarUnidades(unidades.filter((u) => u.grupo !== grupo || u.travada));
+  return arrumarUnidades(unidades.filter((u) => u.grupo !== grupo || naoSai(u)));
 }
 
 /**
@@ -1181,6 +1278,8 @@ export function unidadeDaConfiguracao(
     capacidade?: number | null;
     camas?: string | null;
     detalhe?: string | null;
+    guardada?: boolean;
+    guardadaNos?: number[];
   },
   t: { unidadeNome?: string | null; estruturaUnidade?: string | null },
 ): UnidadeConfig {
@@ -1196,6 +1295,8 @@ export function unidadeDaConfiguracao(
     modoReserva: u.modoReserva,
     travada: !!u.travada,
     ...(u.travada ? { comodidadesGravadas: d.comodidades } : {}),
+    ...(u.guardada ? { guardada: true } : {}),
+    ...(u.guardadaNos ? { guardadaNos: u.guardadaNos } : {}),
   };
 }
 

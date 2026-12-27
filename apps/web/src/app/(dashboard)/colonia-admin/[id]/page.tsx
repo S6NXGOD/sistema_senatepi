@@ -9,7 +9,7 @@ import {
   Loader2, Download, Ban, UserPlus, Ticket,
   AlertTriangle, X, CheckCircle2, ArrowLeft, ExternalLink, Eye, FileText, FileDown,
   ChevronDown, Mail, Phone, MapPin, Table2, UserCog, CalendarClock, Save, Clock, Users,
-  Settings2, CalendarRange, BedDouble,
+  Settings2, CalendarRange, BedDouble, KeyRound,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
@@ -19,12 +19,13 @@ import { Badge } from '@/components/ui/badge';
 import { mascararCpf } from '@/lib/utils';
 import { baixarArquivo } from '@/lib/pdf';
 import {
-  getPainelAdmin, setStatusTemporada, cancelarReserva, executarSorteio,
+  getPainelAdmin, setStatusTemporada, executarSorteio,
   definirDataSorteio,
   formatarPeriodoLote, formatarDataHoraLote, FORMACAO_LABEL, mascaraCpf,
-  AVISO_NOSHOW_24H, prazoCancelamento24h, acomodacaoDoOcupante, lotesPorExtenso,
-  LotePainel, Ocupante, TemporadaResumo, FormacaoColonia, QuartoDisp,
+  AVISO_NOSHOW_24H, prazoCancelamento24h, acomodacaoDoOcupante,
+  LotePainel, Ocupante, TemporadaResumo, FormacaoColonia, QuartoDisp, QuartoPainel,
 } from '@/lib/colonia';
+import { guardadosLivres, oferecidos, sabeGuardar } from '@/lib/colonia-guardados';
 import {
   acomodacaoDe, contar, intervaloDaTemporada, noitesEntre, palavrasDaTemporada, resumoDasUnidades,
   rotuloNoites, tituloDoSorteio, unidadeDaConfiguracao, vagasDeSorteio,
@@ -37,6 +38,10 @@ import { gerarRelatorioCompletoPdf, gerarRelatorioLotePdf } from '@/lib/colonia-
 import { AlocarManualModal } from '@/components/colonia/alocar-manual-modal';
 import { DrawModal } from '@/components/colonia/draw-modal';
 import { SyncFiliadoModal } from '@/components/colonia/sync-filiado-modal';
+import {
+  CancelarReservaDialogo, GuardarQuartosModal, LiberarQuartoDialogo, QuartoGuardadoCard, QuartoReservaCard,
+  SeloDoQuartoGuardado, lotePassou, temVagaParaGuardar,
+} from '@/components/colonia/quarto-reserva';
 import { V } from '@/lib/vocabulario';
 
 type SyncArg = { tipo: 'reserva' | 'inscricao'; id: string; filiadoId: string | null; jaSincronizado: boolean };
@@ -66,8 +71,11 @@ type ParticipanteDetalhe = {
 export default function ColoniaGestaoPage() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
-  const [alocar, setAlocar] = useState<{ loteId: string; numero: number; quartos: LotePainel['quartos']; sorteioInscritos: number } | null>(null);
+  const [alocar, setAlocar] = useState<{ loteId: string; numero: number; quartos: LotePainel['quartos']; sorteioInscritos: number; quartoId?: string } | null>(null);
   const [confirmar, setConfirmar] = useState<Ocupante | null>(null);
+  // O quarto reserva da diretoria (26/12/2026): 'todos' = o botão da temporada; um id = o do lote.
+  const [guardar, setGuardar] = useState<string | null>(null);
+  const [liberar, setLiberar] = useState<{ loteId: string; quartoId: string } | null>(null);
   const [sorteioModal, setSorteioModal] = useState<{ lote: LotePainel['lote']; inscritos: LotePainel['inscritos']; titulo: string } | null>(null);
   const [detalhe, setDetalhe] = useState<{ ocupante: Ocupante; lote: LotePainel['lote']; campanha: string } | null>(null);
   const [participante, setParticipante] = useState<ParticipanteDetalhe | null>(null);
@@ -89,20 +97,26 @@ export default function ColoniaGestaoPage() {
   // As vagas de sorteio dos lotes de sempre (julho: o quarto 6). O lote só
   // de sorteio (o fim de semana, 24/12/2026) tem o título dele: "Sorteio do
   // Lote 1 — 4 chalés". Nenhum dos dois, nada de sorteio na tela.
+  // O quarto guardado pela diretoria não é vaga de sorteio nenhum (26/12/2026):
+  // 6 com 1 guardado é "Sorteio do Lote 1 — 5 quartos".
   const vagas = vagasDeSorteio(
-    (data?.lotes ?? []).filter((l) => !l.lote.sorteio).flatMap((l) => l.quartos), (q: QuartoDisp) => acomodacaoDe(q, t),
+    (data?.lotes ?? []).filter((l) => !l.lote.sorteio).flatMap((l) => oferecidos(l.quartos)), (q: QuartoDisp) => acomodacaoDe(q, t),
   );
   const tituloDosDiretos = tituloDoSorteio(vagas);
   const tituloDoLote = (l: LotePainel) => {
     if (!l.lote.sorteio) return tituloDosDiretos;
-    const palavras = palavrasDaTemporada(l.quartos.map((q) => acomodacaoDe(q, t).tipo));
-    return `Sorteio do Lote ${l.lote.numero} — ${contar(l.quartos.length, palavras)}`;
+    const sorteados = oferecidos(l.quartos);
+    const palavras = palavrasDaTemporada(sorteados.map((q) => acomodacaoDe(q, t).tipo));
+    return `Sorteio do Lote ${l.lote.numero} — ${contar(sorteados.length, palavras)}`;
   };
   const temSorteio = !!tituloDosDiretos || (data?.lotes ?? []).some((l) => l.lote.sorteio);
-  // A reserva a cancelar é de vaga de sorteio? Então quem assume é o suplente, não o público.
   const loteDoConfirmar = confirmar ? (data?.lotes ?? []).find((l) => l.ocupacao.some((o) => o.reservaId === confirmar.reservaId)) : undefined;
-  const confirmarDeSorteio = loteDoConfirmar?.quartos.find((q) => q.numero === confirmar?.quartoNumero)?.modoReserva === 'SORTEIO_OU_MANUAL';
-  const acomodacaoDoConfirmar = confirmar ? acomodacaoDoOcupante(confirmar, t) : null;
+  const podeGuardar = pode && sabeGuardar(data?.lotes ?? []);
+  const lotesParaGuardar = guardar === 'todos'
+    ? (data?.lotes ?? []).filter((l) => !lotePassou(l))
+    : (data?.lotes ?? []).filter((l) => l.lote.id === guardar);
+  const loteDoLiberar = liberar ? (data?.lotes ?? []).find((l) => l.lote.id === liberar.loteId) : undefined;
+  const quartoDoLiberar = loteDoLiberar?.quartos.find((q) => q.id === liberar?.quartoId && !!q.guardado);
 
   const toggle = useMutation({
     mutationFn: (novo: 'ATIVA' | 'INATIVA') => setStatusTemporada(t!.id, novo),
@@ -121,27 +135,13 @@ export default function ColoniaGestaoPage() {
     },
   });
 
-  const cancelar = useMutation({
-    mutationFn: (reservaId: string) => cancelarReserva(reservaId, 'Cancelado pela diretoria'),
-    onSuccess: (r: any) => {
-      const prom = r?.suplentePromovido;
-      const saiu: number[] = Array.isArray(prom?.saiuDasFilas) ? prom.saiuDasFilas : [];
-      toast.success(
-        prom
-          ? `Reserva cancelada — suplente ${prom.nomeCompleto} (${prom.posicaoSuplente}º) assumiu a vaga${saiu.length ? ` e saiu da fila ${lotesPorExtenso(saiu)}` : ''}.`
-          : 'Reserva cancelada — vaga devolvida ao público',
-      );
-      setConfirmar(null);
-      invalidar();
-    },
-    onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Erro ao cancelar'),
-  });
-
   // "Atualizar cadastro": abre o modal de comparação (antes/depois) e seleção.
   const onSincronizar = (arg: SyncArg) => setSincronizar(arg);
 
   return (
-    <div className="space-y-6">
+    // `gap`, e não `space-y`: os quadros (guardar, alocar, sorteio…) são filhos
+    // daqui, e a margem do `space-y` descia o fundo escuro deles 24 px.
+    <div className="flex flex-col gap-6">
       {/* Cabeçalho + navegação de volta + configurar/prévia */}
       <div className="flex flex-wrap items-center gap-3">
         <Link href="/colonia-admin">
@@ -222,6 +222,11 @@ export default function ColoniaGestaoPage() {
           {/* Agenda do sorteio público (data/hora anunciada aos inscritos) — só se a temporada tem sorteio */}
           {temSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
 
+          {/* O quarto reserva da diretoria: fora do link e do sorteio (26/12/2026) */}
+          {sabeGuardar(data!.lotes) && (
+            <QuartoReservaCard lotes={data!.lotes} temporada={t} pode={pode} onGuardar={() => setGuardar('todos')} />
+          )}
+
           {/* Aviso global: prazo de cancelamento (Termo de No-Show) */}
           <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200">
             <Clock className="mt-0.5 h-4 w-4 shrink-0" />
@@ -249,6 +254,11 @@ export default function ColoniaGestaoPage() {
               onAlocar={() => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length })}
               onAbrirSorteio={() => setSorteioModal({ lote: l.lote, inscritos: l.inscritos, titulo: tituloDoLote(l) ?? 'Sorteio' })}
               onSincronizar={onSincronizar}
+              onGuardar={podeGuardar && !lotePassou(l) && temVagaParaGuardar(l) ? () => setGuardar(l.lote.id) : undefined}
+              onAlocarNoGuardado={podeGuardar
+                ? (q) => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length, quartoId: q.id })
+                : undefined}
+              onLiberar={podeGuardar ? (q) => setLiberar({ loteId: l.lote.id, quartoId: q.id }) : undefined}
             />
           ))}
         </>
@@ -257,32 +267,22 @@ export default function ColoniaGestaoPage() {
       {/* Modal alocação manual (autocomplete /api/admin/filiados/buscar) */}
       {alocar && (
         <AlocarManualModal loteId={alocar.loteId} loteNumero={alocar.numero} quartos={alocar.quartos} sorteioInscritos={alocar.sorteioInscritos} temporada={t}
+          quartoInicial={alocar.quartoId}
           onClose={() => setAlocar(null)} onSuccess={() => { setAlocar(null); invalidar(); }} />
       )}
 
-      {/* Confirmação de cancelamento */}
-      {confirmar && (
-        <div className="fixed inset-0 z-50 flex animate-overlay-entrar items-center justify-center bg-black/50 p-4" onClick={() => setConfirmar(null)}>
-          <div className="w-full max-w-sm animate-dialogo-entrar rounded-xl bg-card p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-full bg-red-100 dark:bg-red-950/40"><Ban className="h-6 w-6 text-red-600 dark:text-red-400" /></div>
-              <h3 className="font-bold">Cancelar reserva</h3>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Cancelar a reserva de <strong>{confirmar.nomeCompleto}</strong> ({acomodacaoDoConfirmar?.nome}
-              {acomodacaoDoConfirmar?.comodidades.length ? ` — ${acomodacaoDoConfirmar.comodidades.slice(0, 3).join(', ')}` : ''}).{' '}
-              {confirmarDeSorteio
-                ? <>É vaga do sorteio: se houver suplente na fila, <strong>o próximo assume na hora</strong>.</>
-                : <>A vaga volta a ficar <strong>disponível ao público</strong> imediatamente.</>}
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setConfirmar(null)}>Voltar</Button>
-              <Button variant="destructive" disabled={cancelar.isPending} onClick={() => cancelar.mutate(confirmar.reservaId)}>
-                {cancelar.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Cancelar reserva
-              </Button>
-            </div>
-          </div>
-        </div>
+      {/* O quarto reserva da diretoria: guardar (vários lotes ou um só) e liberar */}
+      {guardar && t && lotesParaGuardar.length > 0 && (
+        <GuardarQuartosModal lotes={lotesParaGuardar} todos={data!.lotes} temporada={t} onClose={() => setGuardar(null)} onMudou={invalidar} />
+      )}
+      {liberar && t && loteDoLiberar && quartoDoLiberar && (
+        <LiberarQuartoDialogo quarto={quartoDoLiberar} lote={loteDoLiberar} temporada={t} onClose={() => setLiberar(null)} onMudou={invalidar} />
+      )}
+
+      {/* Confirmação de cancelamento: diz para onde vai a vaga — ou a guarda para a diretoria */}
+      {confirmar && t && (
+        <CancelarReservaDialogo ocupante={confirmar} lote={loteDoConfirmar} temporada={t} podeGuardar={podeGuardar}
+          onClose={() => setConfirmar(null)} onMudou={invalidar} />
       )}
 
       {/* Sorteio Auditável (modal com mascaramento LGPD + suspense + selo) */}
@@ -376,7 +376,10 @@ function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onO
   );
 }
 
-function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar }: {
+function LoteAdmin({
+  l, temporada, tituloSorteio, onCancelar, onDetalhes, onDetalheParticipante, onAlocar, onAbrirSorteio, onSincronizar,
+  onGuardar, onAlocarNoGuardado, onLiberar,
+}: {
   l: LotePainel;
   temporada: TemporadaResumo;
   tituloSorteio: string | null;
@@ -386,11 +389,23 @@ function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDeta
   onAlocar: () => void;
   onAbrirSorteio: () => void;
   onSincronizar: (arg: SyncArg) => void;
+  /** O quarto reserva da diretoria — ausentes para quem só vê, e sem vaga para guardar. */
+  onGuardar?: () => void;
+  onAlocarNoGuardado?: (q: QuartoPainel) => void;
+  onLiberar?: (q: QuartoPainel) => void;
 }) {
   // As vagas de sorteio DESTE lote todas ocupadas? (julho: "o quarto 6 já ocupado").
-  const vagasSorteio = l.quartos.filter((q) => q.modoReserva === 'SORTEIO_OU_MANUAL');
+  // A guardada pela diretoria não é vaga do sorteio, com ou sem alguém nela.
+  const vagasSorteio = oferecidos(l.quartos).filter((q) => q.modoReserva === 'SORTEIO_OU_MANUAL');
   const sorteioCheio = vagasSorteio.length > 0 && vagasSorteio.every((q) => q.ocupado);
   const temQuartoLivre = l.quartos.some((q) => !q.ocupado);
+  const guardados = guardadosLivres(l.quartos);
+  // Hóspedes e quartos guardados juntos, na ordem dos quartos.
+  const cartoes = [
+    ...l.ocupacao.map((o) => ({ numero: o.quartoNumero, ocupante: o, guardado: null })),
+    ...guardados.map((q) => ({ numero: q.numero, ocupante: null, guardado: q })),
+  ].sort((a, b) => a.numero - b.numero);
+  const palavra = palavrasDaTemporada(l.quartos.map((q) => acomodacaoDe(q, temporada).tipo)).singular;
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
@@ -406,26 +421,43 @@ function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDeta
             {formatarPeriodoLote(l.lote.dataInicio, l.lote.dataFim)} · {rotuloNoites(noitesEntre(l.lote.dataInicio, l.lote.dataFim))}
           </p>
         </div>
-        {temQuartoLivre && (
-          <Button size="sm" variant="outline" onClick={onAlocar}><UserPlus className="h-4 w-4" /> Alocar Manualmente</Button>
+        {(temQuartoLivre || onGuardar) && (
+          <div className="flex flex-wrap gap-2">
+            {onGuardar && (
+              <Button size="sm" variant="outline" onClick={onGuardar}><KeyRound className="h-4 w-4" /> Guardar {palavra}</Button>
+            )}
+            {temQuartoLivre && (
+              <Button size="sm" variant="outline" onClick={onAlocar}><UserPlus className="h-4 w-4" /> Alocar Manualmente</Button>
+            )}
+          </div>
         )}
       </CardHeader>
       <CardContent className="space-y-4">
         {/* Ocupantes — cards responsivos (mobile-first, sem scroll horizontal) */}
-        {l.ocupacao.length === 0 ? (
+        {l.ocupacao.length === 0 && (
           <p className="rounded-lg border border-dashed py-6 text-center text-sm text-muted-foreground">
             Nenhuma reserva neste lote ainda.
           </p>
-        ) : (
+        )}
+        {cartoes.length > 0 && (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            {l.ocupacao.map((o) => (
+            {cartoes.map((c) => c.ocupante ? (
               <OcupanteCard
-                key={o.reservaId}
-                o={o}
-                onCancelar={() => onCancelar(o)}
-                onDetalhes={() => onDetalhes(o)}
+                key={c.ocupante.reservaId}
+                o={c.ocupante}
+                guardado={l.quartos.find((q) => q.numero === c.numero)?.guardado ?? null}
+                onCancelar={() => onCancelar(c.ocupante)}
+                onDetalhes={() => onDetalhes(c.ocupante)}
                 onSincronizar={onSincronizar}
                 temporada={temporada}
+              />
+            ) : (
+              <QuartoGuardadoCard
+                key={c.guardado.id}
+                quarto={c.guardado}
+                temporada={temporada}
+                onAlocar={onAlocarNoGuardado && (() => onAlocarNoGuardado(c.guardado))}
+                onLiberar={onLiberar && (() => onLiberar(c.guardado))}
               />
             ))}
           </div>
@@ -524,8 +556,10 @@ function LoteAdmin({ l, temporada, tituloSorteio, onCancelar, onDetalhes, onDeta
 }
 
 /** Card de um hóspede/ocupante do lote (substitui a antiga tabela horizontal). */
-function OcupanteCard({ o, temporada, onCancelar, onDetalhes, onSincronizar }: {
+function OcupanteCard({ o, guardado, temporada, onCancelar, onDetalhes, onSincronizar }: {
   o: Ocupante;
+  /** Está no quarto da diretoria: se esta reserva cair, ele continua guardado. */
+  guardado: QuartoPainel['guardado'];
   temporada: TemporadaResumo;
   onCancelar: () => void;
   onDetalhes: () => void;
@@ -558,6 +592,7 @@ function OcupanteCard({ o, temporada, onCancelar, onDetalhes, onSincronizar }: {
         <p className="break-words font-medium">{o.nomeCompleto}</p>
         <p className="text-xs tabular-nums text-muted-foreground">{mascararCpf(o.cpf)}</p>
       </div>
+      {guardado && <SeloDoQuartoGuardado motivo={guardado.motivo} />}
 
       {/* Dados */}
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">

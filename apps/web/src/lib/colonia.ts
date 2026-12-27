@@ -105,6 +105,45 @@ export function vagaDoSorteioDe(data: Disponibilidade | undefined, loteId?: stri
   return `${p.um} d${p.os} ${contar(vagas.length, p)} ${loteDeSorteio ? `do Lote ${loteDeSorteio.lote.numero}` : 'do sorteio'}`;
 }
 
+/**
+ * As acomodações que a página descreve no alto: TODAS as que algum lote
+ * oferece, cada uma uma vez.
+ *
+ * Antes bastava olhar um lote, porque todos eram iguais. Com o quarto reserva
+ * da diretoria (26/12/2026) um lote oferece 5 e outro, 6 — e o que tem menos
+ * poderia esconder uma acomodação inteira, ou o que tem mais prometer "6
+ * quartos em cada lote" onde há 5.
+ */
+export function acomodacoesDaTemporada(lotes: readonly LoteDisp[]): QuartoDisp[] {
+  const porNumero = new Map<number, QuartoDisp>();
+  for (const q of lotes.flatMap((l) => l.quartos)) if (!porNumero.has(q.numero)) porNumero.set(q.numero, q);
+  return [...porNumero.values()].sort((a, b) => a.numero - b.numero);
+}
+
+/**
+ * "6 quartos em cada lote, 1 por sorteio" — ou, quando os lotes não têm todos a
+ * mesma quantidade, "até 6 quartos por lote".
+ *
+ * O "por sorteio" é o dos lotes de sempre (julho: o quarto 6): no lote só de
+ * sorteio todas são sorteadas, e quem conta isso é o cartão dele. Sem essa
+ * separação, o quarto guardado nos outros lotes e oferecido só num de sorteio
+ * virava "1 por sorteio" na temporada inteira. Só há lotes de sorteio? Valem eles.
+ */
+export function quantosPorLote(
+  lotes: readonly LoteDisp[], unidades: readonly { numero: number }[], palavras: { singular: string; plural: string },
+): string {
+  const daOpcao = new Set(unidades.map((u) => u.numero));
+  const porLote = lotes.map((l) => l.quartos.filter((q) => daOpcao.has(q.numero)).length);
+  const maior = Math.max(0, ...porLote);
+  const deSempre = lotes.filter((l) => !l.lote.sorteio);
+  const sorteadas = new Set(
+    (deSempre.length ? deSempre : lotes).flatMap((l) => l.quartos)
+      .filter((q) => daOpcao.has(q.numero) && q.modoReserva === 'SORTEIO_OU_MANUAL').map((q) => q.numero),
+  ).size;
+  return (porLote.every((n) => n === maior) ? `${contar(maior, palavras)} em cada lote` : `até ${contar(maior, palavras)} por lote`)
+    + (sorteadas === 0 ? '' : sorteadas === daOpcao.size ? ', por sorteio' : `, ${sorteadas} por sorteio`);
+}
+
 /** Em quantos lotes há sorteio — com mais de um, a pessoa pode concorrer em vários. */
 export function lotesComSorteio(data: Disponibilidade | undefined): number {
   return (data?.lotes ?? []).filter((l) => l.quartos.some((q) => q.modoReserva === 'SORTEIO_OU_MANUAL')).length;
@@ -185,6 +224,12 @@ export const SUFIXO_COREN: Record<FormacaoColonia, 'ENF' | 'TE' | 'AE'> = {
 export function montarCoren(numero: string, formacao: FormacaoColonia): string {
   const n = soDigitos(numero).slice(0, 6);
   return n ? `${n}-${SUFIXO_COREN[formacao]}` : '';
+}
+
+/** A frase que o servidor mandou (as do DTO e as das travas já são humanas). */
+export function mensagemDaApi(e: unknown, padrao: string): string {
+  const msg = (e as { response?: { data?: { message?: string | string[] } } } | null)?.response?.data?.message;
+  return (Array.isArray(msg) ? msg[0] : msg) || padrao;
 }
 
 export async function getDisponibilidade(slug?: string): Promise<Disponibilidade> {
@@ -277,6 +322,8 @@ export interface CampanhaResumo {
   totalLotes: number;
   totalVagas: number;
   ocupadas: number;
+  /** Quartos guardados para a diretoria e ainda sem ninguém (desde 26/12/2026). */
+  guardadas?: number;
   /** Primeiro check-in e último check-out (desde 23/12/2026). */
   inicio?: string | null;
   fim?: string | null;
@@ -312,7 +359,16 @@ export interface ConfiguracaoTemporada {
   /** `sorteio`: lote só de sorteio (desde 24/12/2026; ausente na API anterior). */
   periodos: (Required<Pick<PeriodoConfig, 'id' | 'dataInicio' | 'dataFim'>> & { numero: number; travado: boolean; sorteio?: boolean })[];
   /** Desde 24/12/2026 com o que cada uma é; a API anterior manda só o ar/ventilador. */
-  unidades: ({ numero: number; climatizacao?: Climatizacao; modoReserva: ModoReserva; travada: boolean } & Partial<DescricaoDaUnidade>)[];
+  unidades: ({
+    numero: number;
+    climatizacao?: Climatizacao;
+    modoReserva: ModoReserva;
+    travada: boolean;
+    /** Os lotes em que está guardada para a diretoria (desde 26/12/2026). */
+    guardadaNos?: number[];
+    /** É o quarto reserva da temporada: o lote novo já nasce com ela guardada. */
+    guardada?: boolean;
+  } & Partial<DescricaoDaUnidade>)[];
   totais: { reservas: number; inscricoes: number; filaDoSorteio: number };
   slugTravado: boolean;
 }
@@ -343,6 +399,8 @@ export interface TemporadaPayload {
     camas: string | null;
     /** Só vai preenchido: ausente = sem detalhe (a API anterior não conhece o campo). */
     detalhe?: string;
+    /** Nasce guardada para a diretoria. Só vai quando é verdade, pela mesma razão. */
+    guardada?: true;
   })[];
 }
 
@@ -461,9 +519,28 @@ export interface SaidaDaFila {
   posicao: number | null;
 }
 
+/**
+ * O quarto reserva da diretoria (26/12/2026): fora do link e do sorteio até
+ * alguém liberar. Só o painel sabe dele — a página pública nem o recebe.
+ */
+export interface QuartoGuardado {
+  /** Para quem ou por quê. */
+  motivo: string | null;
+  em: string | null;
+  /** Quem guardou. */
+  por: string | null;
+}
+
+/** A acomodação de um lote como o painel a vê. */
+export interface QuartoPainel extends QuartoDisp {
+  ocupado: boolean;
+  /** null = não está guardado; AUSENTE = a API anterior, que não sabe guardar. */
+  guardado?: QuartoGuardado | null;
+}
+
 export interface LotePainel {
   lote: LoteInfo;
-  quartos: (QuartoDisp & { ocupado: boolean })[];
+  quartos: QuartoPainel[];
   ocupacao: Ocupante[];
   inscritos: InscritoSorteio[];
   suplentes: Suplente[];
@@ -584,8 +661,46 @@ export async function sincronizarFiliado(
   return (await api.patch(`${rotaSync(fonte, id)}/sincronizar-filiado`, { campos, filiadoId })).data;
 }
 
-export async function cancelarReserva(id: string, motivo?: string) {
-  return (await api.patch(`/colonia/admin/reservas/${id}/cancelar`, { motivo })).data;
+/** Quem entrou no lugar: o próximo da fila de suplentes. */
+export interface SuplentePromovido {
+  nomeCompleto: string;
+  posicaoSuplente: number | null;
+  /** As outras filas de sorteio de que saiu (números de lote). */
+  saiuDasFilas?: number[];
+}
+
+/**
+ * `guardar`: a vaga que abre fica com a diretoria, em vez de voltar ao link ou
+ * ir ao suplente (26/12/2026). Os campos só vão quando ela marca — a API
+ * anterior recusa campo que não conhece.
+ */
+export async function cancelarReserva(
+  id: string, motivo?: string, guardar?: { motivo?: string } | null,
+): Promise<{ suplentePromovido?: SuplentePromovido | null; quartoGuardado?: boolean }> {
+  const porque = guardar?.motivo?.trim();
+  return (await api.patch(`/colonia/admin/reservas/${id}/cancelar`, {
+    motivo,
+    ...(guardar ? { guardar: true, ...(porque ? { motivoGuardado: porque } : {}) } : {}),
+  })).data;
+}
+
+// ---- O quarto reserva da diretoria (26/12/2026) ----
+
+export interface ResultadoDeGuardar {
+  guardados: { quartoId: string; nome: string; lote: number }[];
+  /** Os que não deu — alguém reservou no meio do caminho — com o motivo, que já diz o quarto e o lote. */
+  recusados: { quartoId: string; motivo: string }[];
+}
+
+export async function guardarQuartos(quartoIds: string[], motivo?: string): Promise<ResultadoDeGuardar> {
+  const porque = motivo?.trim();
+  return (await api.post('/colonia/admin/quartos/guardar', { quartoIds, ...(porque ? { motivo: porque } : {}) })).data;
+}
+
+export async function liberarQuarto(
+  quartoId: string,
+): Promise<{ quartoId: string; nome: string; lote: number; suplentePromovido: SuplentePromovido | null }> {
+  return (await api.post(`/colonia/admin/quartos/${quartoId}/liberar`, {})).data;
 }
 
 export async function alocarManual(payload: CheckoutPayload & { loteId: string; quartoId?: string }) {

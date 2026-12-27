@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  Search, ExternalLink, Copy, Settings2, Umbrella, Users, Plus, MapPin, CalendarRange,
+  Search, ExternalLink, Copy, Settings2, Umbrella, Users, Plus, MapPin, CalendarRange, KeyRound,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
@@ -185,6 +185,13 @@ function CardCampanha({ c, onCopiar }: { c: CampanhaResumo; onCopiar: () => void
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
             <div className="h-full rounded-full bg-brand-600" style={{ width: `${pct}%` }} />
           </div>
+          {/* Sem isto, 26/30 com o link esgotado pareceria vaga esquecida (26/12/2026) */}
+          {!!c.guardadas && (
+            <p className="mt-1.5 flex items-center gap-1 text-xs text-purple-700 dark:text-purple-300">
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              {c.guardadas} {c.guardadas === 1 ? 'vaga guardada' : 'vagas guardadas'} para a diretoria
+            </p>
+          )}
         </div>
 
         <Link href={`/colonia-admin/${c.id}`} className="mt-auto pt-1">

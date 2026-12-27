@@ -14,8 +14,11 @@ import {
   dataPlausivel,
   diaCurto,
   diaDaSemana,
+  explicacaoDoLote,
   fraseDosLotes,
   gerarPeriodos,
+  guardadaNoLote,
+  guardadasNoCartao,
   horaFalada,
   intervaloDaTemporada,
   isoTeresina,
@@ -512,6 +515,148 @@ describe('acomodações: cada uma diz o que é', () => {
     expect(tituloDoSorteio(vagasDeSorteio([...DESENHO_JULHO, chale], descrever))).toBe('Sorteio de 2 acomodações');
     expect(tituloDoSorteio(vagasDeSorteio(DESENHO_JULHO.slice(0, 5), descrever))).toBeNull();
     expect(tituloDoSorteio([{ nome: 'Suíte Master', tipo: 'Quarto', comodidades: ['Ar-condicionado'] }])).toBe('Sorteio — Suíte Master (Ar-condicionado)');
+  });
+});
+
+/**
+ * O QUARTO RESERVA DA DIRETORIA no formulário (26/12/2026): "de maneira
+ * genérica, que possa ser usado em outras vezes". Na temporada nova ele já
+ * nasce guardado; nas que existem, o painel manda e o formulário só respeita.
+ */
+describe('o quarto reserva da diretoria no formulário', () => {
+  const julho = () => agruparEmCartoes(DESENHO_JULHO);
+  const jeito = (l: readonly UnidadeConfig[], grupo = 'g2') =>
+    l.filter((u) => u.grupo === grupo).map((u) => `${u.numero}${u.guardada ? ' guardado' : u.modoReserva === 'SORTEIO_OU_MANUAL' ? ' sorteio' : ''}`);
+  /** Seis quartos iguais, como janeiro de 2027. */
+  const seis = (mudar: (u: UnidadeConfig) => Partial<UnidadeConfig> = () => ({})) =>
+    agruparEmCartoes(DESENHO_JULHO.map((u) => ({ ...u, comodidades: ['Ar-condicionado'], modoReserva: 'RESERVA_DIRETA' as const, ...mudar(u) })));
+
+  it('guardar: a última de reserva direta; o sorteio só encolhe quando não há outra', () => {
+    expect(jeito(guardadasNoCartao(julho(), 'g2', 1))).toEqual(['4', '5 guardado', '6 sorteio']);
+    expect(jeito(guardadasNoCartao(julho(), 'g2', 2))).toEqual(['4 guardado', '5 guardado', '6 sorteio']);
+    expect(jeito(guardadasNoCartao(julho(), 'g2', 3))).toEqual(['4 guardado', '5 guardado', '6 guardado']);
+    expect(jeito(guardadasNoCartao(seis(), 'g1', 1), 'g1')).toEqual(['1', '2', '3', '4', '5', '6 guardado']);
+    // Só o cartão tocado muda.
+    expect(guardadasNoCartao(julho(), 'g2', 3).filter((u) => u.grupo === 'g1').some((u) => u.guardada)).toBe(false);
+  });
+
+  it('de um em um, voltar desfaz na ordem contrária — e o sorteio volta a ser sorteio', () => {
+    let l = julho();
+    for (const n of [1, 2, 3]) l = guardadasNoCartao(l, 'g2', n);
+    expect(cartoesDasUnidades(l)[1]).toMatchObject({ guardadas: 3, sorteio: 0 });
+    l = guardadasNoCartao(l, 'g2', 2);
+    expect(jeito(l)).toEqual(['4 guardado', '5 guardado', '6 sorteio']);
+    l = guardadasNoCartao(l, 'g2', 1);
+    expect(jeito(l)).toEqual(['4', '5 guardado', '6 sorteio']);
+    expect(jeito(guardadasNoCartao(l, 'g2', 0))).toEqual(['4', '5', '6 sorteio']);
+  });
+
+  it('o sorteio do cartão é entre as que não estão guardadas', () => {
+    const l = guardadasNoCartao(julho(), 'g2', 1);
+    expect(cartoesDasUnidades(l)[1]).toMatchObject({ sorteio: 1, guardadas: 1 });
+    // Mais um no sorteio: o 4. O guardado (5) não é tocado, e fica antes dos de sorteio.
+    const mais = sorteioNoCartao(l, 'g2', 2);
+    expect(mais.filter((u) => u.guardada)).toHaveLength(1);
+    expect(cartoesDasUnidades(mais)[1]).toMatchObject({ sorteio: 2, guardadas: 1 });
+    expect(cartoesDasUnidades(sorteioNoCartao(mais, 'g2', 3))[1]).toMatchObject({ sorteio: 2, guardadas: 1 });
+  });
+
+  it('diminuir a quantidade: o quarto da diretoria é o último a sair; aumentar não guarda ninguém', () => {
+    const l = guardadasNoCartao(seis(), 'g1', 1);
+    expect(jeito(quantidadeNoCartao(l, 'g1', 3), 'g1')).toEqual(['1', '2', '3 guardado']);
+    expect(jeito(quantidadeNoCartao(l, 'g1', 1), 'g1')).toEqual(['1 guardado']);
+    expect(cartoesDasUnidades(quantidadeNoCartao(l, 'g1', 8))[0]).toMatchObject({ guardadas: 1 });
+  });
+
+  it('o que está guardado no painel não sai da temporada nem troca de número', () => {
+    // Sem reserva nenhuma, mas com o Quarto 6 guardado nos Lotes 1 e 3.
+    const l = seis((u) => ({ guardadaNos: u.numero === 6 ? [1, 3] : [], guardada: false }));
+    expect(cartoesDasUnidades(l)[0]).toMatchObject({ naoSaem: 1, travadas: 0, guardadas: 0 });
+    // Tirar um: some o 5, e o 6 continua o Quarto 6 — é por ele que o painel o chama.
+    expect(quantidadeNoCartao(l, 'g1', 5).map((u) => [u.numero, u.nome])).toEqual([1, 2, 3, 4, 6].map((n) => [n, `Quarto ${n}`]));
+    expect(quantidadeNoCartao(l, 'g1', 1).map((u) => u.nome)).toEqual(['Quarto 6']);
+    expect(removerCartao(l, 'g1').map((u) => u.nome)).toEqual(['Quarto 6']);
+    // Uma nova entra depois do maior, com nome próprio — e nasce aberta.
+    const nova = quantidadeNoCartao(l, 'g1', 7).find((u) => !u.guardadaNos)!;
+    expect([nova.numero, nova.nome, !!nova.guardada]).toEqual([7, 'Quarto 7', false]);
+  });
+
+  it('na temporada que já existe, o contador só mexe no que é novo', () => {
+    const existentes = seis((u) => ({ travada: true, guardadaNos: u.numero === 6 ? [1] : [], ...(u.numero === 6 ? { guardada: true } : {}) }));
+    expect(guardadasNoCartao(existentes, 'g1', 3)).toBe(existentes);
+    const comNova = quantidadeNoCartao(existentes, 'g1', 7);
+    const r = guardadasNoCartao(comNova, 'g1', 1);
+    expect(r.filter((u) => u.guardada).map((u) => u.numero).sort()).toEqual([6, 7]);
+    expect(guardadasNoCartao(r, 'g1', 0).filter((u) => u.guardada).map((u) => u.numero)).toEqual([6]);
+  });
+
+  it('deixar uma diferente: o guardado vai guardado para o cartão dele', () => {
+    const l = guardadasNoCartao(seis(), 'g1', 1);
+    const { unidades, grupo } = separarUnidade(l, 6);
+    expect(unidades.filter((u) => u.grupo === grupo).map((u) => u.guardada)).toEqual([true]);
+    expect(cartoesDasUnidades(unidades).map((c) => c.guardadas)).toEqual([0, 1]);
+  });
+
+  it('o resumo diz os dois: por sorteio e guardado', () => {
+    expect(resumoDasUnidades(guardadasNoCartao(julho(), 'g2', 1)))
+      .toBe('6 em cada lote: 3 quartos com ar-condicionado e 3 quartos com ventilador (1 por sorteio, 1 guardado para a diretoria).');
+    expect(resumoDasUnidades(guardadasNoCartao(seis(), 'g1', 2))).toBe('Em cada lote: 6 quartos (2 guardados para a diretoria).');
+    expect(resumoDasUnidades(guardadasNoCartao(seis(), 'g1', 6))).toBe('Em cada lote: 6 quartos (guardados para a diretoria).');
+  });
+
+  it('lote a lote: no que já existe vale o painel; no lote novo e na acomodação nova, como ela nasce', () => {
+    const seisGuardado = { guardada: true, guardadaNos: [1, 3] };
+    expect(guardadaNoLote(seisGuardado, { id: 'l1', numero: 1 })).toBe(true);
+    expect(guardadaNoLote(seisGuardado, { id: 'l2', numero: 2 })).toBe(false);
+    expect(guardadaNoLote(seisGuardado, {})).toBe(true);
+    // Guardado num lote só não é a regra da temporada: o lote novo nasce aberto.
+    expect(guardadaNoLote({ guardada: false, guardadaNos: [1] }, {})).toBe(false);
+    // Acomodação nova: guardada em todos, inclusive nos lotes que já existem.
+    expect(guardadaNoLote({ guardada: true }, { id: 'l2', numero: 2 })).toBe(true);
+    expect(guardadaNoLote({}, { id: 'l2', numero: 2 })).toBe(false);
+  });
+
+  describe('a frase de cada lote', () => {
+    const frase = (l: readonly UnidadeConfig[], sorteio = false) => explicacaoDoLote({ sorteio }, l, palavrasDaTemporada(l.map((u) => u.tipo)));
+
+    it('sem ninguém guardado, a de sempre', () => {
+      expect(frase(seis())).toBe('Pelo formulário, por ordem de chegada.');
+      expect(frase(julho())).toBe('Pelo formulário, por ordem de chegada; 1 por sorteio quando as diretas acabarem.');
+      expect(frase(seis(), true)).toBe('Os 6 quartos deste lote vão a sorteio — a fila abre junto com o link.');
+      expect(frase(seis().slice(0, 1), true)).toBe('O quarto deste lote vai a sorteio — a fila abre junto com o link.');
+    });
+
+    it('com guardado: a conta já vem sem ele', () => {
+      const um = guardadasNoCartao(seis(), 'g1', 1);
+      expect(frase(um)).toBe('Pelo formulário, por ordem de chegada; 1 guardado para a diretoria.');
+      expect(frase(um, true)).toBe('5 quartos deste lote vão a sorteio e 1 fica com a diretoria — a fila abre junto com o link.');
+      expect(frase(guardadasNoCartao(seis(), 'g1', 5), true)).toBe('1 quarto deste lote vai a sorteio e 5 ficam com a diretoria — a fila abre junto com o link.');
+      expect(frase(guardadasNoCartao(julho(), 'g2', 1)))
+        .toBe('Pelo formulário, por ordem de chegada; 1 por sorteio quando as diretas acabarem e 1 guardado para a diretoria.');
+    });
+
+    it('tudo guardado: nada vai ao link', () => {
+      expect(frase(guardadasNoCartao(seis(), 'g1', 6))).toBe('Os 6 quartos deste lote ficam com a diretoria: nada vai ao link.');
+      expect(frase(guardadasNoCartao(seis().slice(0, 1), 'g1', 1), true)).toBe('O quarto deste lote fica com a diretoria: nada vai ao link.');
+    });
+
+    it('tipos misturados são "acomodações": guardada, no feminino', () => {
+      const mistura = guardadasNoCartao([...seis().slice(0, 2), ...novoCartao(seis().slice(0, 2)).unidades.slice(2)], 'g2', 1);
+      expect(frase(mistura)).toBe('Pelo formulário, por ordem de chegada; 1 guardada para a diretoria.');
+    });
+  });
+
+  it('da API para a tela: o que está guardado e onde; sem o campo (API anterior), nada', () => {
+    const t = { unidadeNome: 'Quarto', estruturaUnidade: null };
+    const u = { numero: 6, modoReserva: 'RESERVA_DIRETA' as const, tipo: 'Quarto', nome: 'Quarto 6', comodidades: [] };
+    expect(unidadeDaConfiguracao({ ...u, guardada: true, guardadaNos: [1, 3, 4, 5] }, t)).toMatchObject({ guardada: true, guardadaNos: [1, 3, 4, 5] });
+    const antiga = unidadeDaConfiguracao(u, t);
+    expect('guardada' in antiga || 'guardadaNos' in antiga).toBe(false);
+  });
+
+  it('ao salvar, o quarto da diretoria continua sendo ele', () => {
+    const l = guardadasNoCartao(seis(), 'g1', 1);
+    expect(unidadesParaSalvar(l).map((u) => !!u.guardada)).toEqual([false, false, false, false, false, true]);
   });
 });
 

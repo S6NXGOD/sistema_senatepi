@@ -9,7 +9,7 @@ import { Campo, Contador, Segmentado } from './campos-temporada';
 import { QuadroDosLotes } from './quadro-dos-lotes';
 import {
   PalavrasDaUnidade, PeriodoConfig, UnidadeConfig,
-  comHora, contar, comQuantidade, dataPlausivel, diaCurto, diaDaSemana, fraseDosLotes, horaFalada, isoTeresina,
+  comHora, comQuantidade, dataPlausivel, diaCurto, diaDaSemana, explicacaoDoLote, fraseDosLotes, horaFalada, isoTeresina,
   lotesPadrao, moverLotes, noitesEntre, padraoDosLotes, partesDaFrase, partesTeresina, primeiroCheckin, problemasDosPeriodos,
   proximoLote, refazerEmSequencia, rotuloDoPeriodo, rotuloNoites,
 } from '@/lib/colonia-temporada';
@@ -59,13 +59,7 @@ export function QuandoDaTemporada({
   const primeira = primeiroCheckin(periodos);
   const proximo = proximoLote(periodos, padrao);
   const unidadeMin = palavras.singular;
-  const deSorteio = unidades.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL').length;
   const lotesDeSorteio = periodos.filter((p) => p.sorteio).length;
-  // "Os 4 chalés deste lote vão a sorteio" / "A acomodação deste lote vai".
-  const maiuscula = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-  const fraseDoSorteio = unidades.length === 1
-    ? `${maiuscula(palavras.o)} ${palavras.singular} deste lote vai a sorteio`
-    : `${maiuscula(palavras.os)} ${contar(unidades.length, palavras)} deste lote vão a sorteio`;
 
   function escolherData(data: string) {
     if (!dataPlausivel(data)) return; // ano no meio da digitação
@@ -213,8 +207,7 @@ export function QuandoDaTemporada({
                   problema={problemas.get(i)}
                   onMudar={(campo, parte, valor) => mudarMomento(i, campo, parte, valor)}
                   onSorteio={(v) => setPeriodos((l) => l.map((x, k) => (k === i ? { ...x, sorteio: v } : x)))}
-                  fraseDoSorteio={fraseDoSorteio}
-                  deSorteio={deSorteio}
+                  explicacao={explicacaoDoLote(p, unidades, palavras)}
                   onRemover={periodos.length > 1 ? () => setPeriodos((l) => l.filter((_, k) => k !== i)) : undefined}
                 />
               ))}
@@ -248,16 +241,14 @@ export function QuandoDaTemporada({
  * ela precisa de ~724 px. Pelo tamanho da TELA (`sm:`) ela vazava do cartão
  * em 1366 px com a prévia ao lado e no tablet com a barra lateral (24/12).
  */
-function LinhaDoLote({ rotulo, periodo, problema, onMudar, onSorteio, fraseDoSorteio, deSorteio, onRemover }: {
+function LinhaDoLote({ rotulo, periodo, problema, onMudar, onSorteio, explicacao, onRemover }: {
   rotulo: string;
   periodo: PeriodoConfig;
   problema?: string;
   onMudar: (campo: 'inicio' | 'fim', parte: 'data' | 'hora', valor: string) => void;
   onSorteio: (sorteio: boolean) => void;
-  /** "Os 4 chalés deste lote vão a sorteio". */
-  fraseDoSorteio: string;
-  /** Quantas acomodações são de sorteio nos lotes diretos (julho: o quarto 6). */
-  deSorteio: number;
+  /** Como este lote se reserva, já sem o que a diretoria guardou (ver `explicacaoDoLote`). */
+  explicacao: string;
   onRemover?: () => void;
 }) {
   const completo = !Number.isNaN(Date.parse(periodo.dataInicio)) && !Number.isNaN(Date.parse(periodo.dataFim));
@@ -306,13 +297,7 @@ function LinhaDoLote({ rotulo, periodo, problema, onMudar, onSorteio, fraseDoSor
         sorteio={sorteio}
         travado={!!periodo.travado}
         onMudar={onSorteio}
-        explicacao={
-          sorteio
-            ? `${fraseDoSorteio} — a fila abre junto com o link.`
-            : deSorteio > 0
-              ? `Pelo formulário, por ordem de chegada; ${deSorteio} por sorteio quando as diretas acabarem.`
-              : 'Pelo formulário, por ordem de chegada.'
-        }
+        explicacao={explicacao}
       />
       {problema && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{problema}</p>}
     </li>

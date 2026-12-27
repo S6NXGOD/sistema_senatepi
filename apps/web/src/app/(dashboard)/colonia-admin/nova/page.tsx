@@ -9,14 +9,14 @@ import { Card } from '@/components/ui/card';
 import { Carregando, Esqueleto } from '@/components/ui/esqueleto';
 import { FalhaAoCarregar } from '@/components/falha-ao-carregar';
 import {
-  AcaoDaFoto, CabecalhoDaTemporada, EstadoInicial, FormTemporada, SemPermissao, mensagemDaApi,
+  AcaoDaFoto, CabecalhoDaTemporada, EstadoInicial, FormTemporada, SemPermissao,
 } from '@/components/colonia/form-temporada';
 import {
   CampanhaResumo, ConfiguracaoTemporada, TemporadaPayload,
-  criarTemporada, enviarFotoTemporada, getConfiguracao, listarCampanhas,
+  criarTemporada, enviarFotoTemporada, getConfiguracao, listarCampanhas, mensagemDaApi,
 } from '@/lib/colonia';
 import {
-  DESENHO_JULHO, arrumarUnidades, contar, lotesPadrao, palavrasDaTemporada, unidadeDaConfiguracao,
+  DESENHO_JULHO, arrumarUnidades, contar, guardadoEm, lotesPadrao, palavrasDaTemporada, unidadeDaConfiguracao,
 } from '@/lib/colonia-temporada';
 import { ehFormularioPadrao, formularioDaTemporada } from '@/lib/colonia-formulario';
 import { useAuth } from '@/lib/auth';
@@ -46,6 +46,7 @@ export default function NovaTemporadaPage() {
   const base = anterior.data;
   const inicial = useMemo(() => estadoInicial(base), [base]);
   const palavras = palavrasDaTemporada(inicial.unidades.map((u) => u.tipo));
+  const guardadas = inicial.unidades.filter((u) => u.guardada).length;
   // O que mais veio da anterior, se ela tinha: "os avisos e o formulário da reserva".
   const tambem = [
     inicial.avisos.trim() ? 'os avisos' : null,
@@ -98,7 +99,9 @@ export default function NovaTemporadaPage() {
               <History className="mt-0.5 h-4 w-4 shrink-0 text-brand-800 dark:text-brand-400" />
               <p>
                 Já veio igual à <strong>{base.temporada.nome}</strong>: os mesmos lotes e horários, o lugar, a foto,
-                {' '}{palavras.os} {contar(inicial.unidades.length, palavras)}{tambem ? ` e ${tambem}` : ''}.
+                {' '}{palavras.os} {contar(inicial.unidades.length, palavras)}
+                {guardadas > 0 ? ` (${guardadas} ${guardadoEm(palavras, guardadas)} para a diretoria)` : ''}
+                {tambem ? ` e ${tambem}` : ''}.
                 Escolha o dia do primeiro check-in e mude só o que for diferente.
               </p>
             </div>
@@ -138,7 +141,9 @@ function estadoInicial(cfg: ConfiguracaoTemporada | undefined): EstadoInicial {
     estruturaUnidade: t?.estruturaUnidade ?? '',
     // Temporada nova não herda trava nenhuma: a numeração recomeça do 1. Os
     // nomes escritos à mão ("Apto 101") vêm junto — o lugar costuma ser o mesmo.
-    unidades: arrumarUnidades(unidades.map((u) => ({ ...u, travada: false }))),
+    // O quarto reserva da diretoria também vem (`guardada`), mas nenhum lote
+    // existe ainda: `guardadaNos` é da temporada anterior.
+    unidades: arrumarUnidades(unidades.map((u) => ({ ...u, travada: false, guardadaNos: undefined }))),
     // Os lotes da anterior, SEM id, número ou trava: são o molde. Andam juntos
     // para o dia que a diretoria escolher (o 1º de julho entrou às 10h e o
     // 1º da nova também entra, até alguém mudar).
