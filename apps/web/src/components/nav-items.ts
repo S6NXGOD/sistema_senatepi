@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Users, Contact, CalendarDays, Umbrella, ScanLine,
   ShieldCheck, Receipt, Headset, CalendarClock, Gavel, UserCog, CalendarRange,
-  Building2, Landmark, HandCoins, BarChart3, ReceiptText, type LucideIcon,
+  Building2, Landmark, HandCoins, BarChart3, ReceiptText, ClipboardList, type LucideIcon,
 } from 'lucide-react';
 import { podeVer, type ModuloKey } from '@/lib/permissoes';
 import { moduloAtivo } from '@/tenant.config';
@@ -106,6 +106,7 @@ export const NAV_SECOES: NavSecao[] = [
     titulo: 'Serviços',
     itens: [
       { href: '/eventos', label: 'Eventos', icon: CalendarDays, modulo: 'eventos' },
+      { href: '/formularios', label: 'Formulários', icon: ClipboardList, modulo: 'formularios' },
       { href: '/colonia-admin', label: 'Colônia de Férias', icon: Umbrella, modulo: 'colonia' },
       { href: '/portaria', label: 'Portaria / Clube', icon: ScanLine, modulo: 'acessos' },
     ],
@@ -146,6 +147,7 @@ const ROTAS_EXTRAS: Array<{ prefixo: string; modulo: ModuloKey }> = [
   { prefixo: '/filiados/duplicados', modulo: 'duplicados' },
   { prefixo: '/validacao', modulo: 'eventos' },    // validação de presença em evento
   { prefixo: '/evento', modulo: 'eventos' },       // página pública do evento
+  { prefixo: '/formulario', modulo: 'formularios' }, // o link público, e a prévia dele
 ];
 
 /**
@@ -205,4 +207,13 @@ export function filtrarNav(
       ),
     }))
     .filter((secao) => secao.itens.length > 0);
+}
+
+/**
+ * POR ONDE A PESSOA ENTRA: o painel ou, para quem não o tem, a primeira tela do
+ * menu dela (27/12/2026). Quem recebia acesso só aos Formulários entrava e lia
+ * "você não tem acesso a esta área".
+ */
+export function primeiraTela(role: string | null | undefined, permissoes: unknown): string {
+  return filtrarNav(role, permissoes)[0]?.itens[0]?.href ?? '/configuracoes';
 }

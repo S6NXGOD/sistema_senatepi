@@ -5,12 +5,15 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import {
   CalendarRange, MapPin, BedDouble, Link2, Lock, ClipboardList, FileText, Eye,
-  ImagePlus, Loader2, Navigation, Camera, Eraser, ArrowLeft, type LucideIcon,
+  ImagePlus, Loader2, Navigation, Camera, Eraser, ArrowLeft,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { reduzirFoto } from '@/lib/reduzir-foto';
+import { usePreviaAoLado } from '@/components/previa-ao-vivo';
+import { SecaoNumerada as Secao } from '@/components/secao-numerada';
 import { tenant } from '@/tenant.config';
 import type { TemporadaPayload } from '@/lib/colonia';
 import {
@@ -26,7 +29,7 @@ import { Campo } from './campos-temporada';
 import { QuandoDaTemporada } from './quando-temporada';
 import { AcomodacoesDaTemporada } from './acomodacoes-temporada';
 import { FormularioDaReserva } from './formulario-temporada';
-import { PreviaDaTemporada, usePreviaAoLado } from './previa-da-temporada';
+import { PreviaDaTemporada } from './previa-da-temporada';
 
 /**
  * O FORMULÁRIO DA TEMPORADA (23/12/2026) — o mesmo para criar e para editar.
@@ -519,22 +522,7 @@ export function FormTemporada({
 // Partes que as duas páginas (Nova e Configurar) usam
 // ---------------------------------------------------------------------------
 
-export function CabecalhoDaTemporada({ voltarHref, migalha, titulo, subtitulo }: {
-  voltarHref: string; migalha: string; titulo: string; subtitulo?: string;
-}) {
-  return (
-    <div className="flex items-center gap-3">
-      <Link href={voltarHref}>
-        <Button variant="ghost" size="icon" aria-label={`Voltar para ${migalha}`} title="Voltar"><ArrowLeft className="h-5 w-5" /></Button>
-      </Link>
-      <div className="min-w-0 flex-1">
-        <Link href={voltarHref} className="text-xs text-muted-foreground hover:underline">{migalha}</Link>
-        <h2 className="truncate text-2xl font-bold">{titulo}</h2>
-        {subtitulo && <p className="text-sm text-muted-foreground">{subtitulo}</p>}
-      </div>
-    </div>
-  );
-}
+export { CabecalhoComVolta as CabecalhoDaTemporada } from '@/components/cabecalho-com-volta';
 
 export function SemPermissao({ voltarHref }: { voltarHref: string }) {
   return (
@@ -546,59 +534,4 @@ export function SemPermissao({ voltarHref }: { voltarHref: string }) {
       </CardContent>
     </Card>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Peças
-// ---------------------------------------------------------------------------
-
-function Secao({ numero, Icon, titulo, subtitulo, acao, children }: {
-  numero: number; Icon: LucideIcon; titulo: string; subtitulo: string; acao?: React.ReactNode; children: React.ReactNode;
-}) {
-  return (
-    <Card>
-      <CardContent className="space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-sm font-bold text-brand-900 dark:bg-brand-900/30 dark:text-brand-400">
-            {numero}
-          </span>
-          <div className="min-w-0 flex-1">
-            <h3 className="flex items-center gap-1.5 font-semibold"><Icon className="h-4 w-4 text-muted-foreground" /> {titulo}</h3>
-            <p className="text-xs text-muted-foreground">{subtitulo}</p>
-          </div>
-          {acao && <div className="w-full pl-11 sm:w-auto sm:pl-0">{acao}</div>}
-        </div>
-        {children}
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * Foto de celular tem 4–12 MB; a página usa 800 px. Reduz no aparelho antes
- * de mandar (o servidor reduz de novo, mas o 4G da secretaria agradece).
- */
-async function reduzirFoto(arquivo: File): Promise<Blob> {
-  const url = URL.createObjectURL(arquivo);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = reject;
-      i.src = url;
-    });
-    const escala = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(img.naturalWidth * escala);
-    canvas.height = Math.round(img.naturalHeight * escala);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return arquivo;
-    ctx.fillStyle = '#fff'; // PNG transparente não vira fundo preto no JPEG
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
-    return blob && blob.size < arquivo.size ? blob : arquivo;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }

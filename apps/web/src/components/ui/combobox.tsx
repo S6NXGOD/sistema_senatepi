@@ -45,7 +45,7 @@ interface Props {
  *      "sao" não achava "São Raimundo".
  *
  * Para escapar da heurística de autofill do Chrome, o input não se chama
- * "cidade" nem "estado": recebe um `name` aleatório por instância. O Chrome
+ * "cidade" nem "estado": recebe um `name` sem sentido por instância. O Chrome
  * decide o que preencher olhando nome, id e rótulo do campo; sem um nome
  * reconhecível, ele não oferece nada.
  */
@@ -68,9 +68,10 @@ export function Combobox({
   const inputRef = useRef<HTMLInputElement>(null);
   const listaRef = useRef<HTMLUListElement>(null);
 
-  // Nome imprevisível: é o que impede o autofill de endereço do Chrome de
-  // sequestrar o campo. Fixo por instância para não remontar o input.
-  const nomeAntiAutofill = useMemo(() => `c-${Math.random().toString(36).slice(2, 10)}`, []);
+  // Nome que não diz nada: é o que impede o autofill de endereço do Chrome de
+  // sequestrar o campo. Sai do `useId`, e não de um sorteio: a página pública do
+  // formulário nasce no servidor, e os dois lados precisam escrever o mesmo nome.
+  const nomeAntiAutofill = `c-${reactId.replace(/\W/g, '')}`;
 
   const selecionada = opcoes.find((o) => o.valor === value);
   const rotuloAtual = selecionada?.rotulo ?? value ?? '';

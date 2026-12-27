@@ -32,7 +32,7 @@ import {
 } from '@/lib/colonia-temporada';
 import { ChipsDeComodidades, LinhaDasCamas, iconeDoTipo } from '@/components/colonia/comodidades';
 import { useAuth } from '@/lib/auth';
-import { podeEditar } from '@/lib/permissoes';
+import { podeEditar, podeVer } from '@/lib/permissoes';
 import { gerarComprovantePdf, ComprovanteInfo } from '@/lib/colonia-comprovante';
 import { gerarRelatorioCompletoPdf, gerarRelatorioLotePdf } from '@/lib/colonia-relatorio';
 import { AlocarManualModal } from '@/components/colonia/alocar-manual-modal';
@@ -47,6 +47,19 @@ import { foraDoSorteio } from '@/lib/colonia-conferencia';
 import { V } from '@/lib/vocabulario';
 
 type SyncArg = { tipo: 'reserva' | 'inscricao'; id: string; filiadoId: string | null; jaSincronizado: boolean };
+
+/**
+ * "ATUALIZAR CADASTRO" MEXE NA FICHA DA PESSOA, não na reserva (27/12/2026):
+ * pede a edição da Colônia E a de Filiados, como a API confere. Consultar o que
+ * já foi atualizado mostra dados da ficha: pede enxergar Filiados.
+ */
+function useAcessoAoCadastro() {
+  const { user } = useAuth();
+  return {
+    atualizar: podeEditar(user?.role, user?.permissoes, 'colonia') && podeEditar(user?.role, user?.permissoes, 'filiados'),
+    consultar: podeVer(user?.role, user?.permissoes, 'filiados'),
+  };
+}
 
 /** Detalhe de um participante do sorteio (inscrito ou suplente) para o modal do olhinho. */
 type ParticipanteDetalhe = {
@@ -196,15 +209,20 @@ export default function ColoniaGestaoPage() {
           <Card>
             <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-center gap-4">
-                <button
-                  type="button"
-                  aria-label="Ativar/desativar link público"
-                  disabled={toggle.isPending}
-                  onClick={() => toggle.mutate(t.status === 'ATIVA' ? 'INATIVA' : 'ATIVA')}
-                  className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${t.status === 'ATIVA' ? 'bg-brand-600' : 'bg-muted-foreground/30'}`}
-                >
-                  <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${t.status === 'ATIVA' ? 'left-6' : 'left-1'}`} />
-                </button>
+                {/* Quem só vê lê o estado no texto ao lado: a chave é de quem edita. */}
+                {pode && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={t.status === 'ATIVA'}
+                    aria-label="Ativar/desativar link público"
+                    disabled={toggle.isPending}
+                    onClick={() => toggle.mutate(t.status === 'ATIVA' ? 'INATIVA' : 'ATIVA')}
+                    className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${t.status === 'ATIVA' ? 'bg-brand-600' : 'bg-muted-foreground/30'}`}
+                  >
+                    <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${t.status === 'ATIVA' ? 'left-6' : 'left-1'}`} />
+                  </button>
+                )}
                 <div className="min-w-0">
                   <p className="font-semibold">
                     Link público {t.status === 'ATIVA' ? 'ATIVO' : 'DESATIVADO'}
@@ -224,7 +242,7 @@ export default function ColoniaGestaoPage() {
           <ResumoDaTemporada temporada={t} lotes={data!.lotes} pode={pode} />
 
           {/* Agenda do sorteio público (data/hora anunciada aos inscritos) — só se a temporada tem sorteio */}
-          {temSorteio && <SorteioAgendaCard temporada={t} onSalvar={invalidar} />}
+          {temSorteio && <SorteioAgendaCard temporada={t} pode={pode} onSalvar={invalidar} />}
 
           {/* Quem tem reserva e está no sorteio: o sistema acusa, a diretoria tira (26/12/2026) */}
           {temSorteio && (
@@ -258,16 +276,16 @@ export default function ColoniaGestaoPage() {
           )}
           {data!.lotes.map((l) => (
             <LoteAdmin key={l.lote.id} l={l} temporada={t} tituloSorteio={tituloDoLote(l)} semConcorrer={semConcorrer}
-              onCancelar={(oc) => setConfirmar(oc)}
+              onCancelar={pode ? (oc) => setConfirmar(oc) : undefined}
               onDetalhes={(oc) => setDetalhe({ ocupante: oc, lote: l.lote, campanha: t.nome })}
               onDetalheParticipante={setParticipante}
-              onAlocar={() => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length })}
-              onAbrirSorteio={() => {
+              onAlocar={pode ? () => setAlocar({ loteId: l.lote.id, numero: l.lote.numero, quartos: l.quartos, sorteioInscritos: l.inscritos.length }) : undefined}
+              onAbrirSorteio={pode ? () => {
                 const concorrem = l.inscritos.filter((i) => !semConcorrer.has(i.id));
                 setSorteioModal({
                   lote: l.lote, inscritos: concorrem, comReserva: l.inscritos.length - concorrem.length, titulo: tituloDoLote(l) ?? 'Sorteio',
                 });
-              }}
+              } : undefined}
               onSincronizar={onSincronizar}
               onGuardar={podeGuardar && !lotePassou(l) && temVagaParaGuardar(l) ? () => setGuardar(l.lote.id) : undefined}
               onAlocarNoGuardado={podeGuardar
@@ -353,6 +371,8 @@ export default function ColoniaGestaoPage() {
 /**
  * Controle de "Atualizar cadastro": botão quando ainda não sincronizado; após
  * sincronizar, vira badge "Atualizado" que só abre a CONSULTA (não re-atualiza).
+ * Cada um aparece para quem pode (`useAcessoAoCadastro`): sem Filiados, o
+ * "Atualizado" continua dizendo o fato, só não abre a ficha.
  */
 function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onOpen, compact }: {
   tipo: 'reserva' | 'inscricao';
@@ -363,9 +383,18 @@ function BotaoSync({ tipo, id, filiadoId, filiadoCandidatos, sincronizadoEm, onO
   onOpen: (arg: SyncArg) => void;
   compact?: boolean;
 }) {
+  const acesso = useAcessoAoCadastro();
   const abrir = () => onOpen({ tipo, id, filiadoId, jaSincronizado: !!sincronizadoEm });
   // Mostra quando há match (CPF/nome único), candidatos por nome (>1) ou já sincronizado.
   if (!filiadoId && filiadoCandidatos <= 1 && !sincronizadoEm) return null;
+  if (sincronizadoEm && !acesso.consultar) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-700 dark:bg-green-900/40 dark:text-green-300">
+        <CheckCircle2 className="h-3.5 w-3.5" /> Atualizado
+      </span>
+    );
+  }
+  if (!sincronizadoEm && !acesso.atualizar) return null;
   if (sincronizadoEm) {
     return (
       <button
@@ -401,11 +430,12 @@ function LoteAdmin({
   tituloSorteio: string | null;
   /** Inscrições de quem já tem reserva: não concorrem. */
   semConcorrer: ReadonlySet<string>;
-  onCancelar: (oc: Ocupante) => void;
+  /** Cancelar, alocar e sortear são de quem edita a Colônia: ausentes para quem só vê. */
+  onCancelar?: (oc: Ocupante) => void;
   onDetalhes: (oc: Ocupante) => void;
   onDetalheParticipante: (p: ParticipanteDetalhe) => void;
-  onAlocar: () => void;
-  onAbrirSorteio: () => void;
+  onAlocar?: () => void;
+  onAbrirSorteio?: () => void;
   onSincronizar: (arg: SyncArg) => void;
   /** O quarto reserva da diretoria — ausentes para quem só vê, e sem vaga para guardar. */
   onGuardar?: () => void;
@@ -439,12 +469,12 @@ function LoteAdmin({
             {formatarPeriodoLote(l.lote.dataInicio, l.lote.dataFim)} · {rotuloNoites(noitesEntre(l.lote.dataInicio, l.lote.dataFim))}
           </p>
         </div>
-        {(temQuartoLivre || onGuardar) && (
+        {((temQuartoLivre && onAlocar) || onGuardar) && (
           <div className="flex flex-wrap gap-2">
             {onGuardar && (
               <Button size="sm" variant="outline" onClick={onGuardar}><KeyRound className="h-4 w-4" /> Guardar {palavra}</Button>
             )}
-            {temQuartoLivre && (
+            {temQuartoLivre && onAlocar && (
               <Button size="sm" variant="outline" onClick={onAlocar}><UserPlus className="h-4 w-4" /> Alocar Manualmente</Button>
             )}
           </div>
@@ -464,7 +494,7 @@ function LoteAdmin({
                 key={c.ocupante.reservaId}
                 o={c.ocupante}
                 guardado={l.quartos.find((q) => q.numero === c.numero)?.guardado ?? null}
-                onCancelar={() => onCancelar(c.ocupante)}
+                onCancelar={onCancelar && (() => onCancelar(c.ocupante))}
                 onDetalhes={() => onDetalhes(c.ocupante)}
                 onSincronizar={onSincronizar}
                 temporada={temporada}
@@ -486,10 +516,12 @@ function LoteAdmin({
           <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900/40 dark:bg-amber-950/10">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <p className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-300"><Ticket className="h-4 w-4" /> {tituloSorteio}</p>
-              <Button size="sm" className="bg-amber-500 text-white hover:bg-amber-600" disabled={l.inscritos.length === 0 || sorteioCheio}
-                onClick={onAbrirSorteio}>
-                <Ticket className="h-4 w-4" /> Abrir Sorteio Auditável
-              </Button>
+              {onAbrirSorteio && (
+                <Button size="sm" className="bg-amber-500 text-white hover:bg-amber-600" disabled={l.inscritos.length === 0 || sorteioCheio}
+                  onClick={onAbrirSorteio}>
+                  <Ticket className="h-4 w-4" /> Abrir Sorteio Auditável
+                </Button>
+              )}
             </div>
             {sorteioCheio ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -585,7 +617,7 @@ function OcupanteCard({ o, guardado, temporada, onCancelar, onDetalhes, onSincro
   /** Está no quarto da diretoria: se esta reserva cair, ele continua guardado. */
   guardado: QuartoPainel['guardado'];
   temporada: TemporadaResumo;
-  onCancelar: () => void;
+  onCancelar?: () => void;
   onDetalhes: () => void;
   onSincronizar: (arg: SyncArg) => void;
 }) {
@@ -631,7 +663,7 @@ function OcupanteCard({ o, guardado, temporada, onCancelar, onDetalhes, onSincro
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         <BotaoSync tipo="reserva" id={o.reservaId} filiadoId={o.filiadoId} filiadoCandidatos={o.filiadoCandidatos} sincronizadoEm={o.sincronizadoEm} onOpen={onSincronizar} />
         <Button variant="outline" size="sm" onClick={onDetalhes}><Eye className="h-4 w-4" /> Detalhes</Button>
-        <Button variant="destructive" size="sm" onClick={onCancelar}><Ban className="h-4 w-4" /> Cancelar</Button>
+        {onCancelar && <Button variant="destructive" size="sm" onClick={onCancelar}><Ban className="h-4 w-4" /> Cancelar</Button>}
       </div>
     </div>
   );
@@ -656,7 +688,9 @@ function ParticipanteModal({ p, onSincronizar, onClose }: {
     ? new Date(p.createdAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
     : null;
   const locais = [p.localTrabalho1, p.localTrabalho2].filter(Boolean).join(' · ') || '—';
-  const mostrarSync = !!p.filiadoId || p.filiadoCandidatos > 1 || !!p.sincronizadoEm;
+  const acesso = useAcessoAoCadastro();
+  // O quadro convida a subir os dados (ou a consultar o que subiu): só para quem pode.
+  const mostrarSync = p.sincronizadoEm ? acesso.consultar : acesso.atualizar && (!!p.filiadoId || p.filiadoCandidatos > 1);
 
   return (
     <div className="fixed inset-0 z-50 flex animate-overlay-entrar items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={onClose}>
@@ -805,6 +839,7 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
   onClose: () => void;
 }) {
   const [gerando, setGerando] = useState(false);
+  const acesso = useAcessoAoCadastro();
   const d = acomodacaoDoOcupante(o, temporada);
   const Icone = iconeDoTipo(d.tipo);
   const prazo = prazoCancelamento24h(o.createdAt);
@@ -890,7 +925,7 @@ function DetalheModal({ ocupante: o, lote, campanha, temporada, onSincronizar, o
             </span>
           </div>
 
-          {o.filiadoId && (
+          {o.filiadoId && (o.sincronizadoEm ? acesso.consultar : acesso.atualizar) && (
             <div className="rounded-lg border border-brand-200 bg-brand-50/50 p-3 dark:border-brand-900/40 dark:bg-brand-900/10">
               <p className="mb-2 text-sm text-muted-foreground">
                 {o.sincronizadoEm
@@ -1020,7 +1055,7 @@ function ResumoDaTemporada({ temporada, lotes, pode }: { temporada: TemporadaRes
 // Agenda do sorteio público: data/hora anunciada aos inscritos (área pública)
 // ---------------------------------------------------------------------------
 
-function SorteioAgendaCard({ temporada, onSalvar }: { temporada: TemporadaResumo; onSalvar: () => void }) {
+function SorteioAgendaCard({ temporada, pode, onSalvar }: { temporada: TemporadaResumo; pode: boolean; onSalvar: () => void }) {
   const [valor, setValor] = useState(() => paraInputLocal(temporada.dataSorteio));
 
   const salvar = useMutation({
@@ -1041,28 +1076,31 @@ function SorteioAgendaCard({ temporada, onSalvar }: { temporada: TemporadaResumo
             <p className="text-xs text-muted-foreground">
               {temporada.dataSorteio
                 ? `Agendado para ${new Date(temporada.dataSorteio).toLocaleString('pt-BR', { dateStyle: 'full', timeStyle: 'short' })}`
-                : 'Sem data definida — anuncie a data do sorteio ao vivo na área pública'}
+                : pode ? 'Sem data definida — anuncie a data do sorteio ao vivo na área pública' : 'Sem data definida'}
             </p>
           </div>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <input
-            type="datetime-local"
-            value={valor}
-            onChange={(e) => setValor(e.target.value)}
-            className="h-12 w-full rounded-md border border-input bg-background px-3 text-base sm:w-auto md:h-10 md:text-sm"
-          />
-          <Button size="sm" className="flex-1 sm:flex-none" disabled={salvar.isPending}
-            onClick={() => salvar.mutate(valor ? new Date(valor).toISOString() : null)}>
-            {salvar.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Salvar
-          </Button>
-          {temporada.dataSorteio && (
-            <Button size="sm" variant="outline" className="flex-1 sm:flex-none" disabled={salvar.isPending}
-              onClick={() => { setValor(''); salvar.mutate(null); }}>
-              Limpar
+        {pode && (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <input
+              type="datetime-local"
+              aria-label="Data e hora do sorteio"
+              value={valor}
+              onChange={(e) => setValor(e.target.value)}
+              className="h-12 w-full rounded-md border border-input bg-background px-3 text-base sm:w-auto md:h-10 md:text-sm"
+            />
+            <Button size="sm" className="flex-1 sm:flex-none" disabled={salvar.isPending}
+              onClick={() => salvar.mutate(valor ? new Date(valor).toISOString() : null)}>
+              {salvar.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Salvar
             </Button>
-          )}
-        </div>
+            {temporada.dataSorteio && (
+              <Button size="sm" variant="outline" className="flex-1 sm:flex-none" disabled={salvar.isPending}
+                onClick={() => { setValor(''); salvar.mutate(null); }}>
+                Limpar
+              </Button>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

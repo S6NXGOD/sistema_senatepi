@@ -1,4 +1,5 @@
 import { FUSO_COLONIA } from './colonia-temporada';
+import { hashCurto } from './hash-curto';
 import type { Disponibilidade } from './colonia';
 
 /**
@@ -101,16 +102,6 @@ function emSerie(nums: readonly number[]): string {
 }
 
 const lotes = (nums: readonly number[]) => `${nums.length === 1 ? 'lote' : 'lotes'} ${emSerie(nums)}`;
-
-/** Hash curto e estável (FNV-1a de 32 bits) — só para versionar a URL. */
-function hashCurto(texto: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < texto.length; i++) {
-    h ^= texto.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-}
 
 /** A foto sem a assinatura (?exp=&sig=), que muda a cada visita. */
 const fotoSemAssinatura = (url: string | null) => (url ? url.split('?')[0] : null);

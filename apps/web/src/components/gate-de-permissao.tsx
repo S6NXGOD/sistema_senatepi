@@ -1,9 +1,10 @@
 'use client';
 
-import { usePathname } from 'next/navigation';
+import { useEffect } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ShieldOff, ArrowLeft } from 'lucide-react';
-import { moduloDaRota } from '@/components/nav-items';
+import { ShieldOff, ArrowLeft, Loader2 } from 'lucide-react';
+import { moduloDaRota, primeiraTela } from '@/components/nav-items';
 import { useAuth } from '@/lib/auth';
 import { nivelEfetivo } from '@/lib/permissoes';
 import { Button } from '@/components/ui/button';
@@ -57,6 +58,8 @@ export function GateDePermissao({ children }: { children: React.ReactNode }) {
   const nivel = nivelEfetivo(user.role, user.permissoes, modulo);
 
   if (nivel === 'SEM_ACESSO') {
+    // Ao painel ninguém chega por engano: é para lá que o login leva todo mundo.
+    if (modulo === 'dashboard') return <LevarPara href={primeiraTela(user.role, user.permissoes)} />;
     return (
       <SemPermissao
         titulo="Você não tem acesso a esta área"
@@ -77,6 +80,16 @@ export function GateDePermissao({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function LevarPara({ href }: { href: string }) {
+  const router = useRouter();
+  useEffect(() => router.replace(href), [router, href]);
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center">
+      <Loader2 className="h-8 w-8 animate-spin text-brand-800 dark:text-brand-400" />
+    </div>
+  );
+}
+
 /**
  * A cara do "você não pode".
  *
@@ -95,7 +108,7 @@ function SemPermissao({ titulo, detalhe }: { titulo: string; detalhe: string }) 
       <p className="mt-2 max-w-md text-sm text-muted-foreground">{detalhe}</p>
       <Link href="/dashboard" className="mt-5">
         <Button variant="outline">
-          <ArrowLeft className="h-4 w-4" /> Voltar ao painel
+          <ArrowLeft className="h-4 w-4" /> Voltar ao início
         </Button>
       </Link>
     </div>

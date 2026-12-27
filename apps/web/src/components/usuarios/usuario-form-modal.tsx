@@ -38,6 +38,17 @@ function matrizInicial(role: PerfilUsuario, permissoes?: Record<string, string> 
   return base as Record<ModuloKey, NivelPermissao>;
 }
 
+/**
+ * Partir do zero para liberar uma coisa só (27/12/2026): quem vai apenas
+ * acompanhar um formulário não pode ficar com `filiados: EDITAR` porque alguém
+ * esqueceu de fechar uma linha. O que só o Administrador mexe fica como está.
+ */
+export function semNenhumAcesso(matriz: Record<ModuloKey, NivelPermissao>, souAdmin: boolean): Record<ModuloKey, NivelPermissao> {
+  const zerada = { ...matriz };
+  for (const { key } of MODULOS) if (souAdmin || !soOAdministradorConcede(key)) zerada[key] = 'SEM_ACESSO';
+  return zerada;
+}
+
 export function UsuarioFormModal({
   open, onClose, onSalvo, editar, pedirOab,
 }: {
@@ -385,9 +396,19 @@ export function UsuarioFormModal({
 
         {/* Permissões de módulos */}
         <div>
-          <p className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <Lock className="h-4 w-4 text-muted-foreground" /> Permissões de módulos
-          </p>
+          <div className="mb-1 flex min-h-9 flex-wrap items-center justify-between gap-x-3">
+            <p className="flex items-center gap-2 text-sm font-semibold">
+              <Lock className="h-4 w-4 text-muted-foreground" /> Permissões de módulos
+            </p>
+            {!adminLock && !alvoBloqueado && (
+              <Button type="button" variant="outline" size="sm" onClick={() => setMatriz((m) => semNenhumAcesso(m, souAdmin))}>Tirar todos os acessos</Button>
+            )}
+          </div>
+          {!adminLock && !alvoBloqueado && (
+            <p className="mb-3 text-xs text-muted-foreground">
+              Para alguém ver só uma parte do sistema, tire todos os acessos e libere o que essa pessoa precisa.
+            </p>
+          )}
           {adminLock && (
             <p className="mb-3 rounded-md bg-brand-50 px-3 py-2 text-xs text-brand-800 dark:bg-brand-900/20 dark:text-brand-300">
               O Administrador tem <strong>acesso total</strong> a todos os módulos e é o único que pode excluir registros.

@@ -182,6 +182,7 @@ const NOME_DO_MODULO: Record<string, string> = {
   auth: 'Acesso ao sistema',
   usuarios: 'Usuários',
   eventos: 'Eventos',
+  formularios: 'Formulários',
   colonia: 'Colônia de férias',
   cobrancas: 'Cobranças',
   empresas: 'Empresas',
@@ -215,6 +216,9 @@ const NOME_DO_MODELO: Record<string, string> = {
   Recadastramento: 'Recadastramento',
   // 15/09/2026: devolver à fila um par marcado como "pessoas diferentes".
   DuplicataDecisao: 'Decisão sobre cadastro duplicado',
+  // 27/12/2026: os formulários personalizados.
+  Formulario: 'Formulário',
+  FormularioResposta: 'Resposta de formulário',
 };
 
 export function rotuloDaEntidade(e: string | null): string {

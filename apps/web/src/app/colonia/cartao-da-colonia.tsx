@@ -1,11 +1,10 @@
-import { ImageResponse } from 'next/og';
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { moduloAtivo, tenant } from '@/tenant.config';
-import { API_URL } from '@/lib/endereco-da-api';
+import {
+  ALTURA_DO_CARTAO, LARGURA_DO_CARTAO, carregarSharp, imagemDoCartao, marcaDoCartao, respostaDoDesenho, type Marca,
+} from '@/lib/cartao-do-link';
 import { resumoDoLink, type ResumoDoLink, type TomDoSelo } from '@/lib/colonia-cartao';
-import { ALTURA_DO_CARTAO, LARGURA_DO_CARTAO, buscarVitrine, comPrazo } from './link-da-colonia';
+import type { Paleta } from '@/lib/paleta';
+import { buscarVitrine } from './link-da-colonia';
 
 /**
  * A IMAGEM DO CARTÃO DO LINK (1200 × 630) — a foto do lugar de fundo, o nome,
@@ -14,91 +13,13 @@ import { ALTURA_DO_CARTAO, LARGURA_DO_CARTAO, buscarVitrine, comPrazo } from './
  * Sai em JPEG: o WhatsApp não mostra imagem pesada, e o PNG de uma foto passa
  * de 1 MB. A foto vem da API a cada pedido (a URL dela é assinada e vence em
  * 6 h — apontar o og:image direto para ela quebraria a prévia no dia seguinte).
- *
- * Tudo aqui tem saída: sem foto, sem `sharp` ou sem as fontes, o cartão sai
- * mais simples, mas sai. Prévia quebrada é pior que prévia sem foto.
  */
 
-type Sharp = typeof import('sharp').default;
-type Fonte = { name: string; data: Buffer; weight: 600 | 800; style: 'normal' };
-
-/**
- * Arquivo do app web. O `next start` roda dentro de `apps/web`; a segunda
- * tentativa cobre rodar da raiz do monorepo.
- */
-function arquivoDoWeb(...partes: string[]): string {
-  const aqui = join(process.cwd(), ...partes);
-  return existsSync(aqui) ? aqui : join(process.cwd(), 'apps', 'web', ...partes);
-}
-
-/** Lê uma vez por processo; se falhar, tenta de novo no próximo pedido. */
-function umaVez<T>(carregar: () => Promise<T>): () => Promise<T> {
-  let guardado: Promise<T> | null = null;
-  return () => {
-    guardado ??= carregar().catch((e) => {
-      guardado = null;
-      throw e;
-    });
-    return guardado;
-  };
-}
-
-const fontes = umaVez(async (): Promise<Fonte[]> => {
-  const [semi, extra] = await Promise.all([
-    readFile(arquivoDoWeb('assets', 'fonts', 'Inter-SemiBold.ttf')),
-    readFile(arquivoDoWeb('assets', 'fonts', 'Inter-ExtraBold.ttf')),
-  ]);
-  return [
-    { name: 'Inter', data: semi, weight: 600, style: 'normal' },
-    { name: 'Inter', data: extra, weight: 800, style: 'normal' },
-  ];
-});
-
-/** O logo BRANCO horizontal do sindicato (`<id>-horizontal-branco.png`), a 44 px de altura. */
-const logo = umaVez(async () => {
-  const png = await readFile(arquivoDoWeb('public', `${tenant.id}-horizontal-branco.png`));
-  // Largura e altura moram no cabeçalho IHDR do PNG (bytes 16–23).
-  const largura = png.readUInt32BE(16);
-  const altura = png.readUInt32BE(20);
-  const h = 44;
-  return { src: `data:image/png;base64,${png.toString('base64')}`, largura: Math.round((largura / altura) * h), altura: h };
-});
-
-const carregarSharp = umaVez(async (): Promise<Sharp | null> => {
-  try {
-    return (await import('sharp')).default;
-  } catch {
-    return null;
-  }
-});
-
-/**
- * A foto do lugar. Só a que a NOSSA API assinou (mesma origem) ou um arquivo
- * do próprio web ("/lc.png", a de julho de 2026) — o endereço vem do banco, e
- * o servidor não sai buscando qualquer URL.
- */
-async function foto(url: string): Promise<Buffer | null> {
-  try {
-    if (url.startsWith('/')) {
-      if (!/^\/[\w.-]+$/.test(url)) return null;
-      return await readFile(arquivoDoWeb('public', url.slice(1)));
-    }
-    const alvo = new URL(url);
-    if (alvo.origin !== new URL(API_URL).origin) return null;
-    const r = await comPrazo(fetch(alvo, { cache: 'no-store' }), 6000);
-    if (!r.ok) return null;
-    const b = Buffer.from(await r.arrayBuffer());
-    return b.length > 0 && b.length <= 15 * 1024 * 1024 ? b : null;
-  } catch {
-    return null;
-  }
-}
-
-const COR_DO_SELO: Record<TomDoSelo, { fundo: string; texto: string }> = {
-  aberto: { fundo: '#ffffff', texto: tenant.paleta[800] },
+const coresDosSelos = (p: Paleta): Record<TomDoSelo, { fundo: string; texto: string }> => ({
+  aberto: { fundo: '#ffffff', texto: p[800] },
   sorteio: { fundo: '#fbbf24', texto: '#422006' }, // o âmbar do sorteio em todo o módulo
   neutro: { fundo: 'rgba(255,255,255,0.18)', texto: '#ffffff' },
-};
+});
 
 function Pino() {
   return (
@@ -120,12 +41,12 @@ function Bilhete() {
   );
 }
 
-function Cartao({ r, marca, comFoto }: {
+function Cartao({ r, marca: { paleta: p, logo }, comFoto }: {
   r: ResumoDoLink;
-  marca: { src: string; largura: number; altura: number } | null;
+  marca: Marca;
   comFoto: boolean;
 }) {
-  const p = tenant.paleta;
+  const cores = coresDosSelos(p);
   return (
     <div
       style={{
@@ -144,8 +65,8 @@ function Cartao({ r, marca, comFoto }: {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        {marca ? (
-          <img src={marca.src} width={marca.largura} height={marca.altura} />
+        {logo ? (
+          <img src={logo.src} width={logo.largura} height={logo.altura} />
         ) : (
           <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: 2 }}>{tenant.sigla}</div>
         )}
@@ -180,7 +101,7 @@ function Cartao({ r, marca, comFoto }: {
                 key={s.texto}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 10, padding: '12px 24px', borderRadius: 999,
-                  fontSize: 26, fontWeight: 600, backgroundColor: COR_DO_SELO[s.tom].fundo, color: COR_DO_SELO[s.tom].texto,
+                  fontSize: 26, fontWeight: 600, backgroundColor: cores[s.tom].fundo, color: cores[s.tom].texto,
                 }}
               >
                 {s.tom === 'aberto' && (
@@ -201,15 +122,11 @@ function Cartao({ r, marca, comFoto }: {
 export async function respostaDoCartao(slug?: string): Promise<Response> {
   if (!moduloAtivo('colonia')) return new Response('Não encontrado', { status: 404 });
 
-  const r = resumoDoLink(await buscarVitrine(slug), tenant);
-  const [fontesOk, marca, sharp] = await Promise.all([
-    fontes().catch(() => undefined),
-    logo().catch(() => null),
-    carregarSharp(),
-  ]);
+  const [vitrine, marca, sharp] = await Promise.all([buscarVitrine(slug), marcaDoCartao(), carregarSharp()]);
+  const r = resumoDoLink(vitrine, tenant);
 
   let fundo: Buffer | null = null;
-  const bruta = sharp && r.fotoUrl ? await foto(r.fotoUrl) : null;
+  const bruta = sharp && r.fotoUrl ? await imagemDoCartao(r.fotoUrl) : null;
   if (sharp && bruta) {
     try {
       fundo = await sharp(bruta).rotate().resize(LARGURA_DO_CARTAO, ALTURA_DO_CARTAO, { fit: 'cover' }).toBuffer();
@@ -217,27 +134,5 @@ export async function respostaDoCartao(slug?: string): Promise<Response> {
       fundo = null; // foto num formato que não abre: segue sem ela
     }
   }
-
-  const camada = new ImageResponse(<Cartao r={r} marca={marca} comFoto={!!fundo} />, {
-    width: LARGURA_DO_CARTAO,
-    height: ALTURA_DO_CARTAO,
-    ...(fontesOk ? { fonts: fontesOk } : {}),
-  });
-  const png = Buffer.from(await camada.arrayBuffer());
-
-  let corpo: Buffer = png;
-  let tipo = 'image/png';
-  if (sharp) {
-    try {
-      const base = fundo ? sharp(fundo).composite([{ input: png }]) : sharp(png);
-      corpo = await base.flatten({ background: tenant.paleta[900] }).jpeg({ quality: 80, mozjpeg: true }).toBuffer();
-      tipo = 'image/jpeg';
-    } catch {
-      corpo = png;
-    }
-  }
-
-  return new Response(new Uint8Array(corpo), {
-    headers: { 'Content-Type': tipo, 'Cache-Control': 'public, max-age=600' },
-  });
+  return respostaDoDesenho(<Cartao r={r} marca={marca} comFoto={!!fundo} />, fundo);
 }
