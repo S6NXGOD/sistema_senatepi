@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AcaoAuditoria, Prisma, StatusSorteioInscricao, StatusTemporada } from '@prisma/client';
+import { AcaoAuditoria, Prisma, StatusReserva, StatusSorteioInscricao, StatusTemporada } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -21,6 +21,7 @@ import {
   ehFormularioPadrao,
   errosDoFormulario,
   formularioDaTemporada,
+  guardadaNaTemporada,
   limparComodidades,
   modoNoLote,
   planejarEstrutura,
@@ -90,7 +91,10 @@ export class ColoniaTemporadasService {
       }),
       db.coloniaReserva.groupBy({ by: ['loteId'], where: { temporadaId }, _count: { _all: true } }),
       db.coloniaSorteioInscricao.groupBy({ by: ['loteId'], where: { temporadaId }, _count: { _all: true } }),
-      db.coloniaReserva.findMany({ where: { temporadaId }, select: { quarto: { select: { numero: true } } } }),
+      db.coloniaReserva.findMany({
+        where: { temporadaId },
+        select: { status: true, quartoId: true, quarto: { select: { numero: true } } },
+      }),
       db.coloniaSorteioInscricao.count({
         where: {
           temporadaId,
@@ -124,6 +128,18 @@ export class ColoniaTemporadasService {
     for (const r of reservasPorUnidade) {
       const u = unidades.get(r.quarto.numero);
       if (u) u.historico += 1;
+    }
+
+    // O quarto reserva da diretoria: em que lotes, e se é a regra da temporada.
+    const comGente = new Set(reservasPorUnidade.filter((r) => r.status === StatusReserva.CONFIRMADA).map((r) => r.quartoId));
+    for (const u of unidades.values()) {
+      const porLote = lotes.flatMap((l) =>
+        l.quartos
+          .filter((q) => q.numero === u.numero)
+          .map((q) => ({ lote: l.numero, guardado: q.guardado, ocupado: comGente.has(q.id) })),
+      );
+      u.guardadaNos = porLote.filter((q) => q.guardado).map((q) => q.lote);
+      u.guardada = guardadaNaTemporada(porLote);
     }
 
     return {
@@ -183,6 +199,9 @@ export class ColoniaTemporadasService {
         modoReserva: u.modoReserva,
         ...u.descricao,
         travada: u.historico > 0 || (u.modoReserva === 'SORTEIO_OU_MANUAL' && atual.filaDoSorteio > 0),
+        // O quarto reserva: os lotes em que está guardado e se o lote novo o copia.
+        guardadaNos: u.guardadaNos ?? [],
+        guardada: u.guardada === true,
       })),
       totais: { reservas, inscricoes, filaDoSorteio: atual.filaDoSorteio },
       // O link já foi divulgado quando alguém reservou por ele.
@@ -248,6 +267,7 @@ export class ColoniaTemporadasService {
           // A coluna antiga sai do "o que tem" — nunca do que a tela mandar.
           climatizacao: climatizacaoDe(comodidades),
           modoReserva: u.modoReserva,
+          ...(u.guardada ? { guardada: true } : {}),
           descricao: {
             tipo: u.tipo,
             nome: (u.nome ?? '').replace(/\s+/g, ' ').trim() || `${u.tipo} ${u.numero}`,
@@ -278,7 +298,9 @@ export class ColoniaTemporadasService {
    * entra antes e a recontagem a vê, ou espera e falha no lote apagado.
    * Nunca as duas coisas: a reserva gravada e o lote apagado por baixo dela.
    */
-  private async aplicarEstrutura(tx: Tx, temporadaId: string, pedido: ReturnType<ColoniaTemporadasService['pedidoDe']>) {
+  private async aplicarEstrutura(
+    tx: Tx, temporadaId: string, pedido: ReturnType<ColoniaTemporadasService['pedidoDe']>, ctx: Ctx,
+  ) {
     await this.lock(tx, `colonia-config:${temporadaId}`);
     await tx.$queryRaw`SELECT id FROM "colonia_lotes" WHERE "temporada_id" = ${temporadaId} FOR UPDATE`;
     const atual = await this.estruturaAtual(tx, temporadaId);
@@ -353,6 +375,9 @@ export class ColoniaTemporadasService {
           faltando.push({
             id: randomUUID(), loteId: l.id, numero: u.numero,
             ...this.colunasDaUnidade(u), modoReserva: modoNoLote(l.soSorteio, u.modoReserva),
+            // Já nasce guardado: com o link aberto, criar para guardar depois
+            // seria uma corrida com quem está reservando (26/12/2026).
+            ...(u.guardada ? { guardado: true, guardadoEm: new Date(), guardadoPor: ctx.userId ?? null } : {}),
           });
     }
     if (faltando.length) await tx.coloniaQuarto.createMany({ data: faltando });
@@ -369,7 +394,7 @@ export class ColoniaTemporadasService {
       }
     }
 
-    return plano;
+    return { ...plano, nasceramGuardados: faltando.filter((q) => q.guardado).length };
   }
 
   /** Cria a temporada FECHADA (rascunho): o link só abre quando a diretoria ativar. */
@@ -389,7 +414,7 @@ export class ColoniaTemporadasService {
       localFoto = origem?.localFoto ?? null;
     }
 
-    const criada = await this.prisma.$transaction(async (tx) => {
+    const { criada, guardados } = await this.prisma.$transaction(async (tx) => {
       const t = await tx.coloniaTemporada.create({
         data: {
           ...this.camposDeTexto(dto, slug, mapa),
@@ -398,8 +423,8 @@ export class ColoniaTemporadasService {
           localFoto,
         },
       });
-      await this.aplicarEstrutura(tx, t.id, pedido);
-      return t;
+      const plano = await this.aplicarEstrutura(tx, t.id, pedido, ctx);
+      return { criada: t, guardados: plano.nasceramGuardados };
     }).catch((e) => { throw this.traduzir(e); });
 
     await this.audit.registrar({
@@ -408,7 +433,7 @@ export class ColoniaTemporadasService {
       entidade: 'ColoniaTemporada',
       entidadeId: criada.id,
       ip: ctx.ip,
-      descricao: `Temporada "${criada.nome}" criada (${pedido.periodos.length} lote(s) × ${pedido.unidades.length} acomodação(ões)) — link fechado.`,
+      descricao: `Temporada "${criada.nome}" criada (${pedido.periodos.length} lote(s) × ${pedido.unidades.length} acomodação(ões)${guardados ? `, ${guardados} guardada(s) para a diretoria` : ''}) — link fechado.`,
     });
     return { id: criada.id, slug: criada.slug };
   }
@@ -429,7 +454,7 @@ export class ColoniaTemporadasService {
     }
 
     const plano = await this.prisma.$transaction(async (tx) => {
-      const p = await this.aplicarEstrutura(tx, id, pedido);
+      const p = await this.aplicarEstrutura(tx, id, pedido, ctx);
       await tx.coloniaTemporada.update({
         where: { id },
         data: {
@@ -447,6 +472,7 @@ export class ColoniaTemporadasService {
       plano.lotesRemodelar.length && `${plano.lotesRemodelar.length} lote(s) trocado(s) entre reserva direta e sorteio`,
       plano.lotesRemover.length && `${plano.lotesRemover.length} lote(s) removido(s)`,
       plano.unidadesCriar.length && `${plano.unidadesCriar.length} acomodação(ões) nova(s)`,
+      plano.nasceramGuardados && `${plano.nasceramGuardados} quarto(s) já guardado(s) para a diretoria`,
       plano.unidadesAtualizar.length && `${plano.unidadesAtualizar.length} acomodação(ões) alterada(s)`,
       plano.unidadesRemover.length && `${plano.unidadesRemover.length} acomodação(ões) removida(s)`,
       dto.removerFoto && 'foto removida',

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDataNascimento, IsDataPassada } from '../../../common/validators/data.validators';
 import {
+  ArrayMaxSize,
   ArrayNotEmpty,
   IsArray,
   IsBoolean,
@@ -98,8 +99,34 @@ export class AlocacaoManualDto extends CheckoutDto {
   @IsOptional() @IsString() quartoId?: string;
 }
 
+const PARA_QUEM = { message: 'Para quem ou por quê: no máximo 120 letras.' };
+
 export class CancelarReservaDto {
   @ApiPropertyOptional() @IsOptional() @IsString() motivo?: string;
+  /**
+   * A vaga que abre fica guardada para a diretoria em vez de voltar ao link ou
+   * ao próximo suplente (26/12/2026). A tela só o manda quando marcado.
+   */
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() guardar?: boolean;
+  @ApiPropertyOptional({ description: 'Com `guardar`: para quem ou por quê (só o painel mostra).' })
+  @IsOptional() @IsString() @MaxLength(120, PARA_QUEM) motivoGuardado?: string;
+}
+
+/**
+ * O QUARTO RESERVA DA DIRETORIA (26/12/2026). Os ids são dos quartos DE CADA
+ * LOTE: guardar o Quarto 6 em quatro lotes são quatro ids.
+ */
+export class GuardarQuartosDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayNotEmpty({ message: 'Escolha ao menos um quarto para guardar.' })
+  @ArrayMaxSize(100, { message: 'No máximo 100 quartos por vez.' })
+  @IsString({ each: true })
+  quartoIds: string[];
+
+  @ApiPropertyOptional({ example: 'Diretor de eventos', description: 'Para quem ou por quê — só o painel mostra.' })
+  @IsOptional() @IsString() @MaxLength(120, PARA_QUEM)
+  motivo?: string;
 }
 
 export class SincronizarFiliadoDto {

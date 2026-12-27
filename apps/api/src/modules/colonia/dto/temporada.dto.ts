@@ -99,6 +99,15 @@ export class UnidadeDto {
   @ApiPropertyOptional({ example: 'De frente para o mar', description: 'Uma linha do que só ela tem.' })
   @IsOptional() @IsString() @MaxLength(120, { message: 'O detalhe de cada acomodação: no máximo 120 letras.' })
   detalhe?: string | null;
+
+  /**
+   * O quarto reserva da diretoria (26/12/2026): os quartos que ESTE salvamento
+   * criar a partir dela nascem guardados, sem nunca passar abertos pelo link.
+   * Nos que já existem não mexe — guardar e liberar é no painel.
+   */
+  @ApiPropertyOptional({ description: 'Nasce guardada para a diretoria (temporada, lote ou acomodação nova).' })
+  @IsOptional() @IsBoolean()
+  guardada?: boolean;
 }
 
 // ---- O formulário da reserva (24/12/2026) ----

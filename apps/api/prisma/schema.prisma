@@ -1414,6 +1414,15 @@ model ColoniaQuarto {
   /// Uma linha do que só ELA tem ("de frente para o mar") — 24/12/2026.
   detalhe     String?
 
+  /// O QUARTO RESERVA DA DIRETORIA (26/12/2026): fora do link e do sorteio
+  /// NESTE lote, até alguém liberar. Não se confunde com ocupado: a pessoa
+  /// alocada nele é uma reserva como as outras, e cancelá-la devolve o quarto
+  /// à diretoria, não ao público. `ativo` é outra coisa (some até do painel).
+  guardado       Boolean   @default(false)
+  guardadoMotivo String?   @map("guardado_motivo") // para quem / por quê — só o painel mostra
+  guardadoEm     DateTime? @map("guardado_em")
+  guardadoPor    String?   @map("guardado_por") // usuário admin
+
   lote     ColoniaLote      @relation(fields: [loteId], references: [id], onDelete: Cascade)
   reservas ColoniaReserva[]
 

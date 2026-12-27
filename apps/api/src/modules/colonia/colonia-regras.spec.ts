@@ -21,12 +21,15 @@ import {
   descricaoDaUnidade,
   destaquesDoTexto,
   embaralhar,
+  emLotes,
   errosDasUnidades,
   errosDosPeriodos,
   estadoDoLote,
+  guardadaNaTemporada,
   limparComodidades,
   modoNoLote,
   momentoCurto,
+  motivoParaNaoGuardar,
   outraDaMesmaOpcao,
   planejarEstrutura,
   slugValido,
@@ -110,6 +113,73 @@ describe('estadoDoLote — o sorteio sem "quarto 6"', () => {
   it('temporada só de sorteio: a fila abre de saída (não há direta para esgotar)', () => {
     const so = unidadesDoLote([{ numero: 1, climatizacao: 'VENTILADOR', modoReserva: 'SORTEIO_OU_MANUAL' }]);
     expect(estadoDoLote(so, ocupadas())).toMatchObject({ sorteioHabilitado: true, esgotado: false });
+  });
+});
+
+describe('o quarto reserva da diretoria (26/12/2026)', () => {
+  /** O mesmo lote com alguns números guardados. */
+  const guardando = (lista: UnidadePedida[], ...numeros: number[]) =>
+    unidadesDoLote(lista).map((u) => ({ ...u, guardado: numeros.includes(Number(u.id.slice(1))) }));
+  const soSorteio = JULHO.map((u) => ({ ...u, modoReserva: 'SORTEIO_OU_MANUAL' as const }));
+
+  it('no lote só de sorteio, 6 com 1 guardado é um sorteio de 5', () => {
+    expect(estadoDoLote(guardando(soSorteio, 6), ocupadas())).toEqual({
+      diretasTotal: 0, diretasDisponiveis: 0, sorteioTotal: 5, sorteioLivres: 5, sorteioHabilitado: true, esgotado: false,
+    });
+  });
+
+  it('com o diretor alocado nele, a conta do público é a mesma', () => {
+    const lote = guardando(soSorteio, 6);
+    expect(estadoDoLote(lote, ocupadas(6))).toEqual(estadoDoLote(lote, ocupadas()));
+  });
+
+  it('só sobrou o guardado: o lote está esgotado', () => {
+    expect(estadoDoLote(guardando(JULHO, 5), ocupadas(1, 2, 3, 4, 6))).toMatchObject({ diretasDisponiveis: 0, esgotado: true });
+  });
+
+  it('uma direta guardada não segura a fila do sorteio: ela abre quando as OUTRAS acabam', () => {
+    expect(estadoDoLote(guardando(JULHO, 5), ocupadas(1, 2, 3, 4))).toMatchObject({ sorteioHabilitado: true, esgotado: false });
+  });
+
+  it('a única vaga de sorteio guardada: o lote não tem sorteio', () => {
+    expect(estadoDoLote(guardando(JULHO, 6), ocupadas(1, 2, 3, 4, 5))).toMatchObject({ sorteioTotal: 0, sorteioHabilitado: false, esgotado: true });
+  });
+
+  it('quem perde a disputa nunca cai no quarto da diretoria', () => {
+    const quartos = [1, 2, 3].map((numero) => ({
+      id: `q${numero}`, numero, climatizacao: 'AR_CONDICIONADO' as const, modoReserva: 'RESERVA_DIRETA' as const, guardado: numero === 2,
+    }));
+    expect(outraDaMesmaOpcao(quartos, 'q1', ocupadas(1), ocupadas(1), TEMPORADA_JULHO)?.id).toBe('q3');
+    expect(outraDaMesmaOpcao(quartos, 'q1', ocupadas(1, 3), ocupadas(1), TEMPORADA_JULHO)).toBeNull();
+    // E quem estava com a página aberta NELE acha outro igual.
+    expect(outraDaMesmaOpcao(quartos, 'q2', ocupadas(1), ocupadas(2), TEMPORADA_JULHO)?.id).toBe('q3');
+  });
+
+  const q = { nome: 'Quarto 6', lote: 4, ocupado: false, modoReserva: 'SORTEIO_OU_MANUAL', sorteioLivres: 6, naFila: 12 };
+  it('pode guardar: o livre, com ou sem fila, enquanto sobrar quarto para o sorteio', () => {
+    expect(motivoParaNaoGuardar(q)).toBeNull();
+    expect(motivoParaNaoGuardar({ ...q, sorteioLivres: 2 })).toBeNull();
+    expect(motivoParaNaoGuardar({ ...q, sorteioLivres: 1, naFila: 0 })).toBeNull();
+    // O de reserva direta não é vaga da fila: o último dele pode.
+    expect(motivoParaNaoGuardar({ ...q, modoReserva: 'RESERVA_DIRETA', sorteioLivres: 0 })).toBeNull();
+  });
+
+  it('não pode: o que tem reserva (ninguém sai) e o último de um sorteio com gente inscrita', () => {
+    expect(motivoParaNaoGuardar({ ...q, ocupado: true })).toBe('Quarto 6 do Lote 4 já tem reserva: ninguém sai da vaga.');
+    expect(motivoParaNaoGuardar({ ...q, sorteioLivres: 1 })).toBe('Quarto 6 é o último do sorteio do Lote 4, que já tem 12 pessoas inscritas.');
+    expect(motivoParaNaoGuardar({ ...q, sorteioLivres: 1, naFila: 1 })).toContain('já tem 1 pessoa inscrita.');
+  });
+
+  it('é o quarto reserva da TEMPORADA quando está guardado em todo lote em que cabia guardar', () => {
+    const [guardado, livre, tomado] = [{ guardado: true, ocupado: false }, { guardado: false, ocupado: false }, { guardado: false, ocupado: true }];
+    expect(guardadaNaTemporada([guardado, tomado, guardado, guardado])).toBe(true);
+    expect(guardadaNaTemporada([guardado, livre, guardado])).toBe(false);
+    expect(guardadaNaTemporada([tomado, tomado])).toBe(false);
+    expect(guardadaNaTemporada([])).toBe(false);
+  });
+
+  it('diz os lotes por extenso', () => {
+    expect([emLotes([1]), emLotes([4, 1]), emLotes([5, 1, 3])]).toEqual(['Lote 1', 'Lotes 1 e 4', 'Lotes 1, 3 e 5']);
   });
 });
 

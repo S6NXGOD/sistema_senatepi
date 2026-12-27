@@ -25,26 +25,29 @@ import { AuditService } from '../../common/audit/audit.service';
 
 import {
   AlocacaoManualDto,
+  CancelarReservaDto,
   CheckoutDto,
   CreateReservaDiretaDto,
   EntrarSorteioDto,
+  GuardarQuartosDto,
 } from './dto/colonia.dto';
 import {
   FormularioDaTemporada, RespostaGravada, colunasDasPerguntas, descricaoDaUnidade, destaquesDoTexto, embaralhar,
-  estadoDoLote, faltaNoCheckout, formularioDaTemporada, outraDaMesmaOpcao, respostasDoCheckout, respostasGravadas,
-  valoresDoCheckout,
+  estadoDoLote, faltaNoCheckout, formularioDaTemporada, motivoParaNaoGuardar, outraDaMesmaOpcao, respostasDoCheckout,
+  respostasGravadas, valoresDoCheckout,
 } from './colonia-regras';
 import { tenant } from '../../tenant/tenant.config';
 
 type Tx = Prisma.TransactionClient;
 
 /**
- * A acomodação pedida acabou de ser tomada por outra pessoa. Dentro da
- * reserva direta vira "tente a próxima igual"; fora dela, a mensagem de sempre.
+ * A acomodação pedida acabou de ser tomada por outra pessoa — ou guardada pela
+ * diretoria. Dentro da reserva direta vira "tente a próxima igual"; fora dela,
+ * a mensagem.
  */
 class VagaTomada extends ConflictException {
-  constructor() {
-    super('Esta acomodação acabou de ser reservada por outra pessoa neste lote. Atualize a página e escolha outra.');
+  constructor(mensagem = 'Esta acomodação acabou de ser reservada por outra pessoa neste lote. Atualize a página e escolha outra.') {
+    super(mensagem);
   }
 }
 
@@ -73,6 +76,9 @@ interface Ctx {
   userAgent?: string;
   userId?: string;
 }
+
+/** Uma vaga: este quarto, neste lote, nesta temporada. */
+type VagaDoLote = Pick<ColoniaReserva, 'temporadaId' | 'loteId' | 'quartoId'>;
 
 @Injectable()
 export class ColoniaService {
@@ -142,6 +148,20 @@ export class ColoniaService {
    */
   private lockDoCpf(tx: Tx, temporadaId: string, cpf: string) {
     return this.lock(tx, `colonia-cpf:${temporadaId}:${cpf}`);
+  }
+
+  /**
+   * As travas de quem muda o DESTINO de uma vaga — cancelar, guardar para a
+   * diretoria, liberar (26/12/2026): a dos sorteios da temporada, a da fila do
+   * lote e a do quarto, na ordem em que o sorteio as pega. Com elas na mão
+   * ninguém sorteia, se inscreve, reserva ou é alocado enquanto a vaga troca
+   * de dono. Depois delas, leia tudo DE NOVO: o que se leu antes já pode ter
+   * mudado.
+   */
+  private async travarVaga(tx: Tx, v: VagaDoLote): Promise<void> {
+    await this.lock(tx, `colonia-sorteios:${v.temporadaId}`);
+    await this.lock(tx, `sorteio:${v.loteId}`);
+    await this.lock(tx, `reserva:${v.loteId}:${v.quartoId}`);
   }
 
   /**
@@ -333,16 +353,21 @@ export class ColoniaService {
    * A vitrine de uma temporada — a MESMA para a página pública (temporada
    * ATIVA) e para a prévia da diretoria (qualquer status). Duas cópias desta
    * conta já divergiram uma vez neste módulo; uma só não diverge.
+   *
+   * O quarto guardado pela diretoria NEM SAI DAQUI (26/12/2026): para o link, o
+   * lote de 6 com 1 guardado tem 5 — nas vagas, no sorteio e no "um dos 5
+   * quartos" do comprovante. Mandá-lo marcado como indisponível deixaria a
+   * conta para cada tela fazer, e contaria a quem visita o que é da diretoria.
    */
   async vitrine(temporada: ColoniaTemporada) {
     // Acomodações são POR LOTE — trazidas junto de cada lote.
     const lotes = await this.prisma.coloniaLote.findMany({
       where: { temporadaId: temporada.id },
       orderBy: { numero: 'asc' },
-      include: { quartos: { where: { ativo: true }, orderBy: { numero: 'asc' } } },
+      include: { quartos: { where: { ativo: true, guardado: false }, orderBy: { numero: 'asc' } } },
     });
     const reservas = await this.prisma.coloniaReserva.findMany({
-      where: { temporadaId: temporada.id, status: StatusReserva.CONFIRMADA },
+      where: { temporadaId: temporada.id, status: StatusReserva.CONFIRMADA, quarto: { guardado: false } },
       select: { loteId: true, quartoId: true, alocacaoManual: true, quarto: { select: { numero: true, modoReserva: true } } },
     });
 
@@ -452,6 +477,10 @@ export class ColoniaService {
         throw new BadRequestException('Esta acomodação não pertence ao lote informado.');
       if (quarto.modoReserva !== 'RESERVA_DIRETA')
         throw new BadRequestException('Esta acomodação só é liberada por sorteio ou alocação da diretoria.');
+      // Guardado enquanto a pessoa preenchia o formulário: ela fica com outro
+      // igual, se houver — como quem perde a disputa.
+      if (quarto.guardado)
+        throw new VagaTomada('Esta acomodação não está mais disponível neste lote. Atualize a página e escolha outra.');
 
       const { formulario, respostas } = this.conferirFormulario(temporada, dto);
       await this.lockDoCpf(tx, temporada.id, cpf);
@@ -511,20 +540,22 @@ export class ColoniaService {
   // ==========================================================================
 
   /**
-   * A fila do sorteio aceita inscrição? Mesma `estadoDoLote` da vitrine: as
-   * vagas de reserva direta acabaram e há vaga de sorteio livre (não alocada
-   * pela diretoria nem já sorteada).
+   * O lote AGORA, dentro da transação — a mesma `estadoDoLote` da vitrine. A
+   * fila do sorteio aceita inscrição quando as vagas de reserva direta
+   * acabaram e há vaga de sorteio livre (não alocada pela diretoria, não
+   * guardada por ela nem já sorteada).
    */
-  private async sorteioHabilitado(tx: Tx, loteId: string): Promise<boolean> {
+  private async loteAgora(tx: Tx, loteId: string) {
     const unidades = await tx.coloniaQuarto.findMany({
       where: { loteId, ativo: true },
-      select: { id: true, modoReserva: true },
+      select: { id: true, modoReserva: true, guardado: true },
     });
-    const ocupadas = await tx.coloniaReserva.findMany({
+    const reservas = await tx.coloniaReserva.findMany({
       where: { loteId, status: StatusReserva.CONFIRMADA },
       select: { quartoId: true },
     });
-    return estadoDoLote(unidades, new Set(ocupadas.map((o) => o.quartoId))).sorteioHabilitado;
+    const ocupados = new Set(reservas.map((r) => r.quartoId));
+    return { ...estadoDoLote(unidades, ocupados), ocupados };
   }
 
   async entrarNoSorteio(dto: EntrarSorteioDto, ctx: Ctx) {
@@ -538,7 +569,7 @@ export class ColoniaService {
 
         const lote = await tx.coloniaLote.findFirst({ where: { id: dto.loteId, temporadaId: temporada.id } });
         if (!lote) throw new NotFoundException('Lote não encontrado nesta temporada.');
-        if (!(await this.sorteioHabilitado(tx, dto.loteId)))
+        if (!(await this.loteAgora(tx, dto.loteId)).sorteioHabilitado)
           throw new BadRequestException(
             lote.soSorteio
               ? 'As vagas do sorteio deste lote já foram preenchidas.'
@@ -595,18 +626,22 @@ export class ColoniaService {
       if (!lote) throw new NotFoundException('Lote não encontrado.');
       // Sem acomodação escolhida: a primeira vaga de SORTEIO livre do lote
       // (é para ela que a alocação da diretoria existe).
-      const quarto = dto.quartoId
-        ? await tx.coloniaQuarto.findUnique({ where: { id: dto.quartoId } })
-        : await this.primeiraVagaDeSorteioLivre(tx, lote.id);
+      const quartoId = dto.quartoId ?? (await this.primeiraVagaDeSorteioLivre(tx, lote.id))?.id;
+      if (!quartoId) throw new NotFoundException('Escolha a acomodação da alocação.');
+
+      await this.lock(tx, `reserva:${lote.id}:${quartoId}`);
+      // Lido DEPOIS da trava: se alguém acabou de liberar este quarto, ele já
+      // é do sorteio de novo e a regra da fila vale para ele.
+      const quarto = await tx.coloniaQuarto.findUnique({ where: { id: quartoId } });
       if (!quarto || !quarto.ativo) throw new NotFoundException('Escolha a acomodação da alocação.');
       if (quarto.loteId !== lote.id)
         throw new BadRequestException('Esta acomodação não pertence ao lote informado.');
 
-      await this.lock(tx, `reserva:${lote.id}:${quarto.id}`);
-
       // A vaga de SORTEIO é do sorteio público: se já há gente inscrita
       // aguardando, a alocação manual não pode "furar a fila". Realize o sorteio.
-      if (quarto.modoReserva === 'SORTEIO_OU_MANUAL') {
+      // O quarto GUARDADO não está no sorteio — ninguém na fila concorre a ele
+      // —, então a diretoria aloca nele com ou sem inscritos (26/12/2026).
+      if (quarto.modoReserva === 'SORTEIO_OU_MANUAL' && !quarto.guardado) {
         const inscritosSorteio = await tx.coloniaSorteioInscricao.count({
           where: { loteId: lote.id, status: StatusSorteioInscricao.INSCRITO },
         });
@@ -655,15 +690,16 @@ export class ColoniaService {
    * Promove o próximo da FILA DE SUPLENTES para o quarto liberado (respeitando a
    * ordem `posicaoSuplente`). Pula suplentes que já conseguiram uma reserva
    * CONFIRMADA por outro meio. Retorna o suplente promovido ou null se a fila
-   * estiver vazia. Executado dentro da transação de cancelamento.
+   * estiver vazia. Executado dentro da transação que abriu a vaga — o
+   * cancelamento ou, desde 26/12/2026, a liberação de um quarto guardado.
    */
-  private async promoverProximoSuplente(tx: Tx, cancelada: ColoniaReserva, ctx: Ctx) {
+  private async promoverProximoSuplente(tx: Tx, vaga: VagaDoLote, ctx: Ctx) {
     // A mesma trava do sorteio: a promoção também tira a pessoa de outras
     // filas, e as travas de CPF daqui não seguem a ordem das de lá.
-    await this.lock(tx, `colonia-sorteios:${cancelada.temporadaId}`);
+    await this.lock(tx, `colonia-sorteios:${vaga.temporadaId}`);
     const suplentes = await tx.coloniaSorteioInscricao.findMany({
       where: {
-        loteId: cancelada.loteId,
+        loteId: vaga.loteId,
         status: StatusSorteioInscricao.NAO_SORTEADO,
         posicaoSuplente: { not: null },
         reservaId: null,
@@ -671,22 +707,22 @@ export class ColoniaService {
       orderBy: { posicaoSuplente: 'asc' },
     });
 
-    const lote = await tx.coloniaLote.findUnique({ where: { id: cancelada.loteId }, select: { numero: true } });
+    const lote = await tx.coloniaLote.findUnique({ where: { id: vaga.loteId }, select: { numero: true } });
     for (const s of suplentes) {
-      await this.lockDoCpf(tx, cancelada.temporadaId, s.cpf);
+      await this.lockDoCpf(tx, vaga.temporadaId, s.cpf);
       // Suplente já pode ter conseguido vaga por outro meio: pula, mantém a
       // fila. (Desde 24/12/2026 quem ganha vaga sai das filas — isto é rede.)
       const jaTemReserva = await tx.coloniaReserva.findFirst({
-        where: { temporadaId: cancelada.temporadaId, cpf: s.cpf, status: StatusReserva.CONFIRMADA },
+        where: { temporadaId: vaga.temporadaId, cpf: s.cpf, status: StatusReserva.CONFIRMADA },
         select: { id: true },
       });
       if (jaTemReserva) continue;
 
       const nova = await tx.coloniaReserva.create({
         data: {
-          temporadaId: cancelada.temporadaId,
-          loteId: cancelada.loteId,
-          quartoId: cancelada.quartoId,
+          temporadaId: vaga.temporadaId,
+          loteId: vaga.loteId,
+          quartoId: vaga.quartoId,
           origem: OrigemReserva.SORTEIO,
           nomeCompleto: s.nomeCompleto,
           cpf: s.cpf,
@@ -713,7 +749,7 @@ export class ColoniaService {
         data: { status: StatusSorteioInscricao.SORTEADO, reservaId: nova.id },
       });
       const saiuDasFilas = await this.sairDasFilas(
-        tx, cancelada.temporadaId, s.cpf, `Ficou com a vaga no Lote ${lote?.numero ?? '?'}`, cancelada.loteId,
+        tx, vaga.temporadaId, s.cpf, `Ficou com a vaga no Lote ${lote?.numero ?? '?'}`, vaga.loteId,
       );
       return {
         reservaId: nova.id,
@@ -728,12 +764,25 @@ export class ColoniaService {
 
   /**
    * Cancelamento pela diretoria: soft-delete que devolve a vaga ao público na
-   * hora. Se a reserva veio do SORTEIO, o próximo suplente da fila entra
+   * hora. Se a vaga é de SORTEIO, o próximo suplente da fila entra
    * automaticamente no lugar (fila de suplentes respeitada).
+   *
+   * Duas exceções, desde 26/12/2026: o quarto GUARDADO volta à diretoria (nem
+   * link nem suplente), e com `guardar` a vaga que abre agora já fica guardada
+   * — é como o lote que esgotou antes ganha o quarto reserva dele: ninguém
+   * sai, mas quando alguém desiste o link não a leva no mesmo segundo.
    */
-  async cancelarReserva(id: string, motivo: string | undefined, ctx: Ctx) {
-    const { atualizada, promovido } = await this.prisma
+  async cancelarReserva(id: string, dto: CancelarReservaDto, ctx: Ctx) {
+    const { motivo } = dto;
+    const { atualizada, promovido, quarto, guardou } = await this.prisma
       .$transaction(async (tx) => {
+        const alvo = await tx.coloniaReserva.findUnique({
+          where: { id },
+          select: { temporadaId: true, loteId: true, quartoId: true },
+        });
+        if (!alvo) throw new NotFoundException('Reserva não encontrada.');
+        await this.travarVaga(tx, alvo);
+
         const reserva = await tx.coloniaReserva.findUnique({ where: { id }, include: { quarto: true } });
         if (!reserva) throw new NotFoundException('Reserva não encontrada.');
         if (reserva.status === StatusReserva.CANCELADA_ADMIN)
@@ -749,40 +798,198 @@ export class ColoniaService {
           },
         });
 
+        const guardou = dto.guardar === true && !reserva.quarto.guardado;
+        if (guardou)
+          await tx.coloniaQuarto.update({
+            where: { id: reserva.quartoId },
+            data: this.marcaDeGuardado(dto.motivoGuardado, ctx),
+          });
+
         // Ao liberar uma vaga de SORTEIO, o próximo da FILA DE SUPLENTES
         // assume automaticamente — não importa se a reserva cancelada veio do
         // sorteio ou de alocação manual. As vagas de reserva direta
-        // simplesmente voltam a ficar disponíveis ao público.
+        // simplesmente voltam a ficar disponíveis ao público. A do quarto
+        // guardado não abriu: é da diretoria.
         const promovido =
-          reserva.quarto.modoReserva === 'SORTEIO_OU_MANUAL'
+          reserva.quarto.modoReserva === 'SORTEIO_OU_MANUAL' && !reserva.quarto.guardado && !guardou
             ? await this.promoverProximoSuplente(tx, reserva, ctx)
             : null;
 
-        return { atualizada, promovido };
+        return { atualizada, promovido, quarto: reserva.quarto, guardou };
       })
       .catch((e) => {
         throw this.traduzir(e);
       });
 
-    await this.auditar(AcaoAuditoria.DELETE, `Reserva cancelada pela diretoria (vaga liberada)`, ctx, {
+    const destino = guardou ? 'quarto guardado para a diretoria' : quarto.guardado ? 'o quarto segue guardado' : 'vaga liberada';
+    await this.auditar(AcaoAuditoria.DELETE, `Reserva cancelada pela diretoria (${destino})`, ctx, {
       reservaId: id, motivo, suplentePromovido: promovido?.reservaId ?? null,
+      ...(guardou ? { quartoGuardado: quarto.id, motivoGuardado: dto.motivoGuardado ?? null } : {}),
       ...(promovido?.saiuDasFilas.length ? { suplenteSaiuDasFilasDosLotes: promovido.saiuDasFilas } : {}),
     });
-    if (promovido)
-      await this.auditar(
-        AcaoAuditoria.CREATE,
-        `Suplente promovido automaticamente (posição ${promovido.posicaoSuplente})`,
-        ctx,
-        { reservaId: promovido.reservaId, cpf: promovido.cpf, origem: 'cancelamento-sorteio' },
-      );
+    if (promovido) await this.auditarPromocao(promovido, 'cancelamento-sorteio', ctx);
 
-    return { ...atualizada, suplentePromovido: promovido };
+    return { ...atualizada, suplentePromovido: promovido, quartoGuardado: guardou || quarto.guardado };
   }
 
-  /** A primeira vaga de SORTEIO livre do lote (por número), ou null. */
+  /** Quem entrou no lugar, e por qual porta: o cancelamento ou a liberação de um quarto guardado. */
+  private auditarPromocao(
+    promovido: { reservaId: string; cpf: string; posicaoSuplente: number | null },
+    origem: string,
+    ctx: Ctx,
+  ) {
+    return this.auditar(
+      AcaoAuditoria.CREATE,
+      `Suplente promovido automaticamente (posição ${promovido.posicaoSuplente})`,
+      ctx,
+      { reservaId: promovido.reservaId, cpf: promovido.cpf, origem },
+    );
+  }
+
+  // ==========================================================================
+  // Admin — o quarto reserva da diretoria (26/12/2026)
+  // ==========================================================================
+  //
+  // "Queria poder deixar no sistema 1 quarto reserva, que ele não entra no
+  // sorteio e nem fica disponível para reservar no lote." Guardar é por LOTE —
+  // o que esgotou fica como está, ninguém sai — e vale até alguém liberar: a
+  // diretoria aloca quem quiser nele e, se essa reserva for cancelada, o
+  // quarto volta para ela, não para o link.
+
+  private marcaDeGuardado(motivo: string | undefined, ctx: Ctx) {
+    return {
+      guardado: true,
+      guardadoMotivo: (motivo ?? '').replace(/\s+/g, ' ').trim() || null,
+      guardadoEm: new Date(),
+      guardadoPor: ctx.userId ?? null,
+    };
+  }
+
+  /** O quarto com o lote e o nome que a tela usa ("Quarto 6"). */
+  private async quartoDoLote(tx: Tx, quartoId: string) {
+    const q = await tx.coloniaQuarto.findUnique({
+      where: { id: quartoId },
+      include: {
+        lote: {
+          select: {
+            numero: true,
+            temporadaId: true,
+            temporada: { select: { unidadeNome: true, estruturaUnidade: true } },
+          },
+        },
+      },
+    });
+    if (!q || !q.ativo) throw new NotFoundException('Acomodação não encontrada — recarregue a página.');
+    return { ...q, nome: descricaoDaUnidade(q, q.lote.temporada).nome };
+  }
+
+  private auditarQuarto(quartoId: string, descricao: string, ctx: Ctx) {
+    return this.audit.registrar({
+      userId: ctx.userId ?? null,
+      acao: AcaoAuditoria.UPDATE,
+      entidade: 'ColoniaQuarto',
+      entidadeId: quartoId,
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+      descricao,
+    });
+  }
+
+  /**
+   * Guarda quartos para a diretoria — em geral um por lote, vários de uma vez.
+   * Cada um na SUA transação: o lote em que não dá (alguém acabou de reservar
+   * o quarto, ou ele saiu da temporada com a tela aberta) volta com o motivo e
+   * não segura os outros. Guardar o que já está guardado não é erro nem muda
+   * quem guardou.
+   */
+  async guardarQuartos(dto: GuardarQuartosDto, ctx: Ctx) {
+    type Guardado = { quartoId: string; nome: string; lote: number };
+    type Desfecho = { motivo: string } | { motivo: null; quem: Guardado; novo: boolean };
+    const guardados: Guardado[] = [];
+    const recusados: { quartoId: string; motivo: string }[] = [];
+    for (const quartoId of new Set(dto.quartoIds)) {
+      const r = await this.prisma
+        .$transaction(async (tx): Promise<Desfecho> => {
+          const antes = await this.quartoDoLote(tx, quartoId);
+          // Antes das outras, a trava de quem salva a configuração: sem ela a
+          // temporada poderia tirar a acomodação no instante em que é guardada.
+          await this.lock(tx, `colonia-config:${antes.lote.temporadaId}`);
+          await this.travarVaga(tx, { temporadaId: antes.lote.temporadaId, loteId: antes.loteId, quartoId });
+
+          const q = await this.quartoDoLote(tx, quartoId);
+          const quem = { quartoId, nome: q.nome, lote: q.lote.numero };
+          if (q.guardado) return { motivo: null, quem, novo: false };
+          const { ocupados, sorteioLivres } = await this.loteAgora(tx, q.loteId);
+          const naFila = await tx.coloniaSorteioInscricao.count({
+            where: { loteId: q.loteId, status: StatusSorteioInscricao.INSCRITO },
+          });
+          const motivo = motivoParaNaoGuardar({
+            nome: q.nome, lote: q.lote.numero, ocupado: ocupados.has(quartoId), modoReserva: q.modoReserva, sorteioLivres, naFila,
+          });
+          if (motivo) return { motivo };
+          await tx.coloniaQuarto.update({ where: { id: quartoId }, data: this.marcaDeGuardado(dto.motivo, ctx) });
+          return { motivo: null, quem, novo: true };
+        })
+        .catch((e): Desfecho => {
+          if (e instanceof NotFoundException) return { motivo: e.message };
+          throw this.traduzir(e);
+        });
+
+      if (r.motivo !== null) {
+        recusados.push({ quartoId, motivo: r.motivo });
+        continue;
+      }
+      guardados.push(r.quem);
+      if (r.novo) {
+        const porque = (dto.motivo ?? '').trim();
+        await this.auditarQuarto(
+          quartoId, `${r.quem.nome} do Lote ${r.quem.lote} guardado para a diretoria${porque ? ` — ${porque}` : ''}`, ctx,
+        );
+      }
+    }
+    return { guardados, recusados };
+  }
+
+  /**
+   * Libera um quarto guardado: o de reserva direta volta ao link na hora; o de
+   * sorteio volta ao sorteio — ou, se o sorteio já aconteceu, é do próximo
+   * suplente. A mesma porta do cancelamento: ninguém na fila é pulado.
+   */
+  async liberarQuarto(quartoId: string, ctx: Ctx) {
+    const { quem, promovido } = await this.prisma
+      .$transaction(async (tx) => {
+        const antes = await this.quartoDoLote(tx, quartoId);
+        const vaga = { temporadaId: antes.lote.temporadaId, loteId: antes.loteId, quartoId };
+        await this.travarVaga(tx, vaga);
+
+        const q = await this.quartoDoLote(tx, quartoId);
+        if (!q.guardado) throw new BadRequestException(`${q.nome} do Lote ${q.lote.numero} já não está guardado.`);
+        const { ocupados } = await this.loteAgora(tx, q.loteId);
+
+        // A promoção vem ANTES de mexer no quarto: criar a reserva pede a
+        // linha do LOTE, e quem salva a configuração trava o lote e depois as
+        // acomodações. Na ordem contrária, um esperaria pelo outro.
+        const promovido =
+          q.modoReserva === 'SORTEIO_OU_MANUAL' && !ocupados.has(quartoId)
+            ? await this.promoverProximoSuplente(tx, vaga, ctx)
+            : null;
+        await tx.coloniaQuarto.update({
+          where: { id: quartoId },
+          data: { guardado: false, guardadoMotivo: null, guardadoEm: null, guardadoPor: null },
+        });
+        return { quem: { quartoId, nome: q.nome, lote: q.lote.numero }, promovido };
+      })
+      .catch((e) => { throw this.traduzir(e); });
+
+    await this.auditarQuarto(quartoId, `${quem.nome} do Lote ${quem.lote} liberado — deixou de ser o quarto da diretoria`, ctx);
+    if (promovido) await this.auditarPromocao(promovido, 'quarto-liberado', ctx);
+    return { ...quem, suplentePromovido: promovido };
+  }
+
+  /** A primeira vaga de SORTEIO livre do lote (por número), ou null. A guardada não é do sorteio. */
   private async primeiraVagaDeSorteioLivre(tx: Tx, loteId: string) {
     const vagas = await tx.coloniaQuarto.findMany({
-      where: { loteId, ativo: true, modoReserva: 'SORTEIO_OU_MANUAL' },
+      where: { loteId, ativo: true, guardado: false, modoReserva: 'SORTEIO_OU_MANUAL' },
       orderBy: { numero: 'asc' },
     });
     const ocupadas = await tx.coloniaReserva.findMany({
@@ -801,6 +1008,8 @@ export class ColoniaService {
    * número da acomodação; os demais viram a fila de suplentes (1º, 2º…), que
    * é promovida sozinha quando uma dessas vagas é cancelada. Em julho de 2026
    * era UMA vaga (o quarto 6) — a conta é a mesma com uma ou com várias.
+   *
+   * O quarto guardado pela diretoria não é vaga: nem sorteado, nem contado.
    */
   async realizarSorteio(loteId: string, ctx: Ctx) {
     const { reservas, vencedores, suplentes, saidas } = await this.prisma.$transaction(async (tx) => {
@@ -812,10 +1021,11 @@ export class ColoniaService {
       await this.lock(tx, `sorteio:${loteId}`);
 
       const vagas = await tx.coloniaQuarto.findMany({
-        where: { loteId, ativo: true, modoReserva: 'SORTEIO_OU_MANUAL' },
+        where: { loteId, ativo: true, guardado: false, modoReserva: 'SORTEIO_OU_MANUAL' },
         orderBy: { numero: 'asc' },
       });
-      if (vagas.length === 0) throw new BadRequestException('Este lote não tem vaga de sorteio.');
+      if (vagas.length === 0)
+        throw new BadRequestException('Este lote não tem vaga de sorteio. Se há quarto guardado, libere um para sortear.');
       for (const v of vagas) await this.lock(tx, `reserva:${loteId}:${v.id}`);
 
       const ocupadas = await tx.coloniaReserva.findMany({
@@ -964,9 +1174,16 @@ export class ColoniaService {
     });
     return Promise.all(
       temporadas.map(async (t) => {
-        const [totalVagas, ocupadas, datas] = await Promise.all([
+        const [totalVagas, ocupadas, guardadas, datas] = await Promise.all([
           this.prisma.coloniaQuarto.count({ where: { ativo: true, lote: { temporadaId: t.id } } }),
           this.prisma.coloniaReserva.count({ where: { temporadaId: t.id, status: StatusReserva.CONFIRMADA } }),
+          // Guardadas e ainda sem ninguém: a que a diretoria já ocupou conta como ocupada.
+          this.prisma.coloniaQuarto.count({
+            where: {
+              ativo: true, guardado: true, lote: { temporadaId: t.id },
+              reservas: { none: { status: StatusReserva.CONFIRMADA } },
+            },
+          }),
           this.prisma.coloniaLote.aggregate({
             where: { temporadaId: t.id },
             _min: { dataInicio: true },
@@ -983,6 +1200,7 @@ export class ColoniaService {
           totalLotes: t._count.lotes,
           totalVagas,
           ocupadas,
+          guardadas,
           // Quando e onde — para o card dizer de que temporada se trata.
           inicio: datas._min.dataInicio,
           fim: datas._max.dataFim,
@@ -1392,6 +1610,20 @@ export class ColoniaService {
       return { filiadoId: null, filiadoCandidatos: ids.length };
     };
 
+    // Quem guardou cada quarto reserva — a diretoria é mais de uma pessoa.
+    const idsDeQuemGuardou = [
+      ...new Set(lotes.flatMap((l) => l.quartos.flatMap((q) => (q.guardado && q.guardadoPor ? [q.guardadoPor] : [])))),
+    ];
+    const quemGuardou = new Map(
+      (idsDeQuemGuardou.length
+        ? await this.prisma.user.findMany({
+            where: { id: { in: idsDeQuemGuardou } },
+            select: { id: true, nome: true, nomeExibicao: true },
+          })
+        : []
+      ).map((u) => [u.id, u.nomeExibicao || u.nome]),
+    );
+
     const data = lotes.map((lote) => {
       const rLote = reservas.filter((r) => r.loteId === lote.id);
       const ocupados = new Set(rLote.map((r) => r.quartoId));
@@ -1404,6 +1636,10 @@ export class ColoniaService {
           id: q.id, numero: q.numero, climatizacao: q.climatizacao, modoReserva: q.modoReserva,
           ...descricaoDaUnidade(q, temporada),
           ocupado: ocupados.has(q.id),
+          // O quarto reserva da diretoria: para quem, desde quando e por quem.
+          guardado: q.guardado
+            ? { motivo: q.guardadoMotivo, em: q.guardadoEm, por: (q.guardadoPor && quemGuardou.get(q.guardadoPor)) || null }
+            : null,
         })),
         ocupacao: rLote
           .sort((a, b) => a.quarto.numero - b.quarto.numero)
@@ -1499,7 +1735,7 @@ export class ColoniaService {
           lote: {
             select: {
               numero: true,
-              quartos: { where: { modoReserva: 'SORTEIO_OU_MANUAL' } },
+              quartos: { where: { modoReserva: 'SORTEIO_OU_MANUAL', guardado: false } },
             },
           },
         },

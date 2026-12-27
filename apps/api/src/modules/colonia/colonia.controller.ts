@@ -26,6 +26,7 @@ import {
   CreateReservaDiretaDto,
   DataSorteioDto,
   EntrarSorteioDto,
+  GuardarQuartosDto,
   SincronizarFiliadoDto,
   StatusTemporadaDto,
 } from './dto/colonia.dto';
@@ -246,7 +247,29 @@ export class ColoniaController {
     @CurrentUser('id') userId: string,
     @Req() req: Request,
   ) {
-    return this.service.cancelarReserva(id, dto.motivo, this.ctx(req, userId));
+    return this.service.cancelarReserva(id, dto, this.ctx(req, userId));
+  }
+
+  // ---- O quarto reserva da diretoria: fora do link e do sorteio (26/12/2026) ----
+
+  @ApiBearerAuth()
+  @Post('admin/quartos/guardar')
+  guardarQuartos(
+    @Body() dto: GuardarQuartosDto,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.service.guardarQuartos(dto, this.ctx(req, userId));
+  }
+
+  @ApiBearerAuth()
+  @Post('admin/quartos/:quartoId/liberar')
+  liberarQuarto(
+    @Param('quartoId') quartoId: string,
+    @CurrentUser('id') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.service.liberarQuarto(quartoId, this.ctx(req, userId));
   }
 
   @ApiBearerAuth()

@@ -153,10 +153,13 @@ export function chaveDaCategoria(
 /**
  * A reserva pediu uma acomodação que outra pessoa acabou de tomar: qual OUTRA
  * da mesma opção, no mesmo lote, ainda está livre? Só reserva direta, nunca a
- * já tentada. Na abertura das reservas muita gente toca o mesmo botão no mesmo
- * segundo — e todos estavam pedindo a primeira livre da mesma opção.
+ * já tentada nem a guardada pela diretoria. Na abertura das reservas muita
+ * gente toca o mesmo botão no mesmo segundo — e todos estavam pedindo a
+ * primeira livre da mesma opção.
  */
-export function outraDaMesmaOpcao<T extends UnidadeGravada & { id: string; modoReserva: ModoReserva | string }>(
+export function outraDaMesmaOpcao<
+  T extends UnidadeGravada & { id: string; modoReserva: ModoReserva | string; guardado?: boolean | null },
+>(
   unidades: readonly T[],
   pedidaId: string,
   ocupadas: ReadonlySet<string>,
@@ -172,6 +175,7 @@ export function outraDaMesmaOpcao<T extends UnidadeGravada & { id: string; modoR
       .find(
         (u) =>
           u.modoReserva === 'RESERVA_DIRETA' &&
+          !u.guardado &&
           !ocupadas.has(u.id) &&
           !tentadas.has(u.id) &&
           chaveDaCategoria(descricaoDaUnidade(u, temporada)) === chave,
@@ -186,6 +190,8 @@ export function outraDaMesmaOpcao<T extends UnidadeGravada & { id: string; modoR
 export interface UnidadeDoLote {
   id: string;
   modoReserva: ModoReserva | string;
+  /** O quarto reserva da diretoria (26/12/2026): fora do link e do sorteio. */
+  guardado?: boolean | null;
 }
 
 export interface EstadoDoLote {
@@ -205,10 +211,15 @@ export interface EstadoDoLote {
  * quarto 6 está livre"), sem o número. Período sem vaga de sorteio nunca abre
  * fila: esgota quando as diretas acabam. Período só de sorteio abre a fila de
  * saída (não há direta para esgotar).
+ *
+ * O quarto guardado pela diretoria não conta em nada disto (26/12/2026): não é
+ * vaga direta nem de sorteio, livre ou com alguém alocado nele. Um lote de 6
+ * com 1 guardado é, para quem reserva ou concorre, um lote de 5.
  */
 export function estadoDoLote(unidades: UnidadeDoLote[], ocupadas: ReadonlySet<string>): EstadoDoLote {
-  const diretas = unidades.filter((u) => u.modoReserva === 'RESERVA_DIRETA');
-  const sorteio = unidades.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL');
+  const oferecidas = unidades.filter((u) => !u.guardado);
+  const diretas = oferecidas.filter((u) => u.modoReserva === 'RESERVA_DIRETA');
+  const sorteio = oferecidas.filter((u) => u.modoReserva === 'SORTEIO_OU_MANUAL');
   const diretasDisponiveis = diretas.filter((u) => !ocupadas.has(u.id)).length;
   const sorteioLivres = sorteio.filter((u) => !ocupadas.has(u.id)).length;
   return {
@@ -219,6 +230,48 @@ export function estadoDoLote(unidades: UnidadeDoLote[], ocupadas: ReadonlySet<st
     sorteioHabilitado: sorteio.length > 0 && diretasDisponiveis === 0 && sorteioLivres > 0,
     esgotado: diretasDisponiveis === 0 && sorteioLivres === 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// O quarto reserva da diretoria (26/12/2026)
+// ---------------------------------------------------------------------------
+
+/**
+ * Por que ESTE quarto não pode ser guardado agora (null = pode).
+ *
+ * NINGUÉM SAI DA VAGA: quarto com reserva não se guarda — "decidimos não tirar
+ * ninguém". E o sorteio que já tem gente inscrita não fica sem quarto nenhum:
+ * guardar encolhe o sorteio, não o cancela por baixo de quem se inscreveu.
+ *
+ * A tela faz a mesma pergunta antes de oferecer o quarto (lib/colonia-guardados
+ * .ts, teste gêmeo); esta é a resposta que vale, dada dentro das travas.
+ */
+export function motivoParaNaoGuardar(q: {
+  /** "Quarto 6" — como a tela e o comprovante o chamam. */
+  nome: string;
+  lote: number;
+  ocupado: boolean;
+  modoReserva: ModoReserva | string;
+  /** Vagas de sorteio livres e não guardadas do lote, CONTANDO esta. */
+  sorteioLivres: number;
+  /** Inscritos esperando o sorteio deste lote. */
+  naFila: number;
+}): string | null {
+  if (q.ocupado) return `${q.nome} do Lote ${q.lote} já tem reserva: ninguém sai da vaga.`;
+  if (q.modoReserva === 'SORTEIO_OU_MANUAL' && q.naFila > 0 && q.sorteioLivres <= 1)
+    return `${q.nome} é o último do sorteio do Lote ${q.lote}, que já tem ${q.naFila} ${q.naFila === 1 ? 'pessoa inscrita' : 'pessoas inscritas'}.`;
+  return null;
+}
+
+/**
+ * Esta acomodação é O quarto reserva da temporada? Sim quando está guardada em
+ * algum lote e, nos outros, só não está onde já tem gente. É o que um lote
+ * NOVO copia, e a temporada seguinte: com o Quarto 6 guardado em todos menos
+ * no lote que esgotou, o próximo também nasce com ele guardado. Um lote que a
+ * diretoria guardou inteiro é exceção daquela data, não a regra da temporada.
+ */
+export function guardadaNaTemporada(porLote: readonly { guardado: boolean; ocupado: boolean }[]): boolean {
+  return porLote.some((q) => q.guardado) && porLote.every((q) => q.guardado || q.ocupado);
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +384,20 @@ export interface UnidadePedida {
    * "ar ou ventilador" e o modo — vale na janela de troca do deploy.
    */
   descricao?: DescricaoDaUnidade;
+  /**
+   * Nasce guardada para a diretoria (26/12/2026): vale para os quartos que este
+   * salvamento CRIAR — temporada nova, lote novo, acomodação nova —, que assim
+   * nunca passam pelo link abertos. Nos que já existem não mexe: guardar e
+   * liberar é no painel, um a um e com quem está na fila à vista.
+   */
+  guardada?: boolean;
+}
+
+/** [1] → "Lote 1"; [1, 3, 4] → "Lotes 1, 3 e 4". */
+export function emLotes(numeros: readonly number[]): string {
+  const n = [...numeros].sort((a, b) => a - b);
+  if (n.length === 1) return `Lote ${n[0]}`;
+  return `Lotes ${n.slice(0, -1).join(', ')} e ${n[n.length - 1]}`;
 }
 
 const MAX_COMODIDADES = 15;
@@ -416,6 +483,10 @@ export interface UnidadeAtual {
   descricao: DescricaoDaUnidade;
   /** Reservas (QUALQUER status) nesta acomodação, somando todos os lotes. */
   historico: number;
+  /** Os lotes em que ela está guardada para a diretoria (números). */
+  guardadaNos?: number[];
+  /** É o quarto reserva da temporada (ver `guardadaNaTemporada`): o lote novo nasce com ela guardada. */
+  guardada?: boolean;
 }
 
 export interface EstruturaAtual {
@@ -526,6 +597,9 @@ export function planejarEstrutura(
         erros.push(`${nome} é de sorteio e há gente na fila do sorteio: fica na temporada.`);
       else if (loteDeSorteioUsado)
         erros.push(`${nome} é uma das vagas do lote ${loteDeSorteioUsado.numero}, que é só de sorteio e já tem gente nele: fica na temporada.`);
+      else if (u.guardadaNos?.length)
+        // Tirá-la levaria junto, calada, a vaga que a diretoria separou.
+        erros.push(`${nome} está guardado para a diretoria (${emLotes(u.guardadaNos)}): libere no painel antes de tirar da temporada.`);
       else unidadesRemover.push(u.numero);
       continue;
     }
