@@ -20,7 +20,7 @@ export const NIVEL_LABEL: Record<NivelPermissao, string> = {
 
 export type ModuloKey =
   | 'dashboard' | 'atendimentos' | 'processos' | 'agenda' | 'filiados' | 'colaboradores'
-  | 'escalas' | 'eventos' | 'colonia' | 'acessos' | 'cobrancas' | 'recibos' | 'empresas' | 'organizacoes' | 'municipios'
+  | 'escalas' | 'eventos' | 'formularios' | 'colonia' | 'acessos' | 'cobrancas' | 'recibos' | 'empresas' | 'organizacoes' | 'municipios'
   | 'relatorios' | 'auditoria' | 'usuarios' | 'duplicados';
 
 export interface ModuloInfo {
@@ -40,7 +40,19 @@ export const MODULOS: ModuloInfo[] = [
   { key: 'colaboradores', label: 'Colaboradores', grupo: 'Principal' },
   { key: 'escalas', label: 'Escalas dos Advogados', grupo: 'Operacional' },
   { key: 'eventos', label: 'Eventos', grupo: 'Operacional' },
-  { key: 'colonia', label: 'Colônia de Férias', grupo: 'Operacional' },
+  {
+    key: 'formularios',
+    label: 'Formulários',
+    grupo: 'Operacional',
+    ajuda: 'Confirmação de presença, tamanho de camisa, inscrição, pesquisa. Quem só visualiza lê as respostas e baixa a planilha, com os dados de quem respondeu. Com edição, a pessoa monta, abre e encerra formulários e descarta respostas.',
+  },
+  // A edição cresceu (temporadas, quarto da diretoria, sorteio): a matriz diz o que ela abre.
+  {
+    key: 'colonia',
+    label: 'Colônia de Férias',
+    grupo: 'Operacional',
+    ajuda: `Com edição, a pessoa abre e fecha o link, configura temporadas, guarda e libera quartos da diretoria, aloca, cancela reservas e faz o sorteio. Atualizar o cadastro do ${V.filiado} por uma reserva pede também a edição de ${V.Filiados}.`,
+  },
   { key: 'acessos', label: 'Portaria / Acesso ao Clube', grupo: 'Operacional' },
   { key: 'cobrancas', label: 'Cobranças', grupo: 'Operacional' },
   // MÓDULO PRÓPRIO, e não uma aba de Cobranças: quem recebe no balcão é a
@@ -102,7 +114,7 @@ export const PRESETS_PERFIL: Record<PerfilUsuario, Record<ModuloKey, NivelPermis
   ADMINISTRADOR: todos('EDITAR'),
   COORDENACAO: {
     dashboard: 'VISUALIZAR', atendimentos: 'EDITAR', processos: 'EDITAR', agenda: 'EDITAR',
-    filiados: 'EDITAR', colaboradores: 'EDITAR', escalas: 'EDITAR', eventos: 'EDITAR', colonia: 'EDITAR',
+    filiados: 'EDITAR', colaboradores: 'EDITAR', escalas: 'EDITAR', eventos: 'EDITAR', formularios: 'EDITAR', colonia: 'EDITAR',
     // `organizacoes` espelha `processos` em todos os perfis: é a mesma tabela
     // por outra porta. Divergir daria o absurdo de quem edita a parte dentro
     // do processo não poder corrigir o nome dela no cadastro.
@@ -114,7 +126,8 @@ export const PRESETS_PERFIL: Record<PerfilUsuario, Record<ModuloKey, NivelPermis
   },
   ADVOGADO: {
     dashboard: 'VISUALIZAR', atendimentos: 'VISUALIZAR', processos: 'EDITAR', agenda: 'EDITAR',
-    filiados: 'VISUALIZAR', colaboradores: 'SEM_ACESSO', escalas: 'VISUALIZAR', eventos: 'SEM_ACESSO', colonia: 'SEM_ACESSO',
+    filiados: 'VISUALIZAR', colaboradores: 'SEM_ACESSO', escalas: 'VISUALIZAR', eventos: 'SEM_ACESSO',
+    formularios: 'SEM_ACESSO', colonia: 'SEM_ACESSO',
     // O advogado não recebe dinheiro do filiado — e recibo é ato de caixa.
     acessos: 'SEM_ACESSO', cobrancas: 'SEM_ACESSO', recibos: 'SEM_ACESSO', empresas: 'SEM_ACESSO', organizacoes: 'EDITAR',
     municipios: 'VISUALIZAR',
@@ -125,7 +138,9 @@ export const PRESETS_PERFIL: Record<PerfilUsuario, Record<ModuloKey, NivelPermis
   TRIAGEM: {
     dashboard: 'VISUALIZAR', atendimentos: 'EDITAR', processos: 'SEM_ACESSO', agenda: 'VISUALIZAR',
     // EDITAR: a Triagem É o balcão — ver a nota no espelho da API.
-    filiados: 'EDITAR', colaboradores: 'SEM_ACESSO', escalas: 'SEM_ACESSO', eventos: 'SEM_ACESSO', colonia: 'SEM_ACESSO',
+    filiados: 'EDITAR', colaboradores: 'SEM_ACESSO', escalas: 'SEM_ACESSO', eventos: 'SEM_ACESSO',
+    // Quem for cuidar de uma festa ganha Formulários pela matriz, pessoa a pessoa.
+    formularios: 'SEM_ACESSO', colonia: 'SEM_ACESSO',
     // Quem fica no balcão é quem valida a entrada no clube.
     acessos: 'EDITAR',
     // A secretaria (Triagem) cadastra a empresa e define a senha provisória.

@@ -4018,3 +4018,87 @@ model Recibo {
   @@index([empresaId])
   @@map("recibos")
 }
+
+// ============================================================================
+// FORMULÁRIOS PERSONALIZADOS (27/12/2026)
+// ============================================================================
+
+/// ABERTO recebe respostas até o prazo ou as vagas acabarem — quem calcula é
+/// `situacaoDoFormulario`, não um robô que muda esta coluna.
+enum StatusFormulario {
+  RASCUNHO // só a equipe vê; o link responde "não encontrado"
+  ABERTO
+  ENCERRADO // o link avisa que as respostas foram encerradas
+}
+
+/// Um formulário montado pela equipe: presença numa festa ou assembleia,
+/// tamanho de camisa, inscrição, pesquisa. Nada aqui é de um evento só.
+model Formulario {
+  id     String           @id @default(uuid())
+  slug   String           @unique // o link público: /formulario/<slug>
+  titulo String
+  /// Texto livre: quebras de linha, emoji, *negrito*, _itálico_ e links.
+  descricao String?
+  status StatusFormulario @default(RASCUNHO)
+
+  /// A arte (chave no storage; as medidas vão no nome do arquivo).
+  arteKey String? @map("arte_key")
+  /// A cor do formulário (#RRGGBB). Vazia = a do sindicato.
+  cor     String?
+
+  /// Quando e onde — só para o que é encontro. Pesquisa não tem.
+  inicio        DateTime?
+  fim           DateTime?
+  localNome     String? @map("local_nome")
+  localEndereco String? @map("local_endereco")
+  localMapaUrl  String? @map("local_mapa_url") // só http(s): vira link na página
+
+  /// As perguntas, na ordem (`Pergunta[]` em `formulario-regras.ts`).
+  perguntas Json @default("[]")
+
+  encerraEm     DateTime? @map("encerra_em")
+  /// Vagas, em PESSOAS: quem confirma e os acompanhantes.
+  limite        Int?
+  /// O que a pessoa lê depois de enviar.
+  mensagemFinal String?   @map("mensagem_final")
+
+  criadoPor String?  @map("criado_por") // User.id
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  respostas FormularioResposta[]
+
+  @@map("formularios")
+}
+
+model FormularioResposta {
+  id           String @id @default(uuid())
+  formularioId String @map("formulario_id")
+  /// Gerado na página a cada preenchimento: o mesmo envio não entra duas vezes.
+  envioId      String @map("envio_id")
+
+  /// `RespostaGravada[]`: com o texto da pergunta do dia em que foi respondida.
+  respostas     Json
+  /// Como a lista chama quem respondeu (o nome, em geral).
+  identificacao String?
+  /// Nulo = o formulário não pergunta presença.
+  vai           Boolean?
+  /// Quantas pessoas esta resposta traz (0 = não vai).
+  pessoas       Int      @default(1)
+
+  ip        String?
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  /// Descartada pela equipe (teste, repetida): sai da conta e continua à vista.
+  descartadaEm   DateTime? @map("descartada_em")
+  descartadaPor  String?   @map("descartada_por") // User.id
+  descarteMotivo String?   @map("descarte_motivo")
+
+  /// Apagar o formulário apaga as respostas: só o Administrador, dizendo quantas.
+  formulario Formulario @relation(fields: [formularioId], references: [id], onDelete: Cascade)
+
+  @@unique([formularioId, envioId])
+  @@index([formularioId, createdAt])
+  @@map("formulario_respostas")
+}

@@ -52,7 +52,7 @@ export const senatepi: TenantConfigWeb = {
     'dashboard', 'atendimentos', 'processos', 'agenda', 'filiados',
     // A fila de cadastros duplicados acompanha `filiados` (15/09/2026).
     'duplicados',
-    'colaboradores', 'escalas', 'eventos', 'colonia', 'cobrancas',
+    'colaboradores', 'escalas', 'eventos', 'formularios', 'colonia', 'cobrancas',
     // O recibo do valor recebido — ligado SÓ aqui por ora. No SINDSERM a
     // contribuição vem por desconto em folha da Prefeitura e não há caixa
     // (nem `cobrancas`): uma tela de recibo lá seria uma tela sem dinheiro

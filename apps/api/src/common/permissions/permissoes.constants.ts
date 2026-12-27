@@ -31,6 +31,7 @@ export type ModuloKey =
   | 'colaboradores'
   | 'escalas'
   | 'eventos'
+  | 'formularios'
   | 'colonia'
   | 'acessos'
   | 'cobrancas'
@@ -59,6 +60,12 @@ export const MODULOS: ModuloInfo[] = [
   { key: 'colaboradores', label: 'Colaboradores', grupo: 'Principal' },
   { key: 'escalas', label: 'Escalas dos Advogados', grupo: 'Operacional' },
   { key: 'eventos', label: 'Eventos', grupo: 'Operacional' },
+  /**
+   * MÓDULO PRÓPRIO, e não uma aba de Eventos (27/12/2026): serve também para o
+   * que não é evento (tamanho de camisa, pesquisa), e quem cuida da festa não
+   * precisa, por isso, mexer na inscrição e no certificado dos eventos.
+   */
+  { key: 'formularios', label: 'Formulários', grupo: 'Operacional' },
   { key: 'colonia', label: 'Colônia de Férias', grupo: 'Operacional' },
   { key: 'acessos', label: 'Portaria / Acesso ao Clube', grupo: 'Operacional' },
   { key: 'cobrancas', label: 'Cobranças', grupo: 'Operacional' },
@@ -150,6 +157,7 @@ export const PRESETS_PERFIL: Record<UserRole, MatrizPermissoes> = {
     colaboradores: 'EDITAR',
     escalas: 'EDITAR',
     eventos: 'EDITAR',
+    formularios: 'EDITAR',
     colonia: 'EDITAR',
     // A portaria é operação de balcão: coordenação e triagem validam entrada.
     acessos: 'EDITAR',
@@ -179,6 +187,8 @@ export const PRESETS_PERFIL: Record<UserRole, MatrizPermissoes> = {
     colaboradores: 'SEM_ACESSO',
     escalas: 'VISUALIZAR',
     eventos: 'SEM_ACESSO',
+    // Acompanha `eventos`: a resposta traz nome, telefone e CPF de muita gente.
+    formularios: 'SEM_ACESSO',
     colonia: 'SEM_ACESSO',
     acessos: 'SEM_ACESSO',
     cobrancas: 'SEM_ACESSO',
@@ -228,6 +238,8 @@ export const PRESETS_PERFIL: Record<UserRole, MatrizPermissoes> = {
     colaboradores: 'SEM_ACESSO',
     escalas: 'SEM_ACESSO',
     eventos: 'SEM_ACESSO',
+    // Quem for cuidar de uma festa ganha pela matriz, pessoa a pessoa.
+    formularios: 'SEM_ACESSO',
     colonia: 'SEM_ACESSO',
     // Quem fica no balcão é quem valida a entrada no clube.
     acessos: 'EDITAR',

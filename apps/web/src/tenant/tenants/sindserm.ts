@@ -60,7 +60,7 @@ export const sindserm: TenantConfigWeb = {
     'dashboard', 'atendimentos', 'processos', 'agenda', 'filiados',
     // A fila de cadastros duplicados acompanha `filiados` (15/09/2026).
     'duplicados',
-    'colaboradores', 'escalas', 'eventos', 'acessos',
+    'colaboradores', 'escalas', 'eventos', 'formularios', 'acessos',
     // `organizacoes` NÃO entra, e isto é uma decisão do sindicato, não uma
     // limitação: o SINDSERM é dedicado à Prefeitura de Teresina. O empregador é
     // sempre ela; o que varia é o ÓRGÃO — uma lista de ~36 secretarias que muda

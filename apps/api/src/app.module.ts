@@ -29,6 +29,7 @@ import { EmpresasModule } from './modules/empresas/empresas.module';
 import { PortalEmpresaModule } from './modules/portal-empresa/portal-empresa.module';
 import { PortalFiliadoModule } from './modules/portal-filiado/portal-filiado.module';
 import { EventosModule } from './modules/eventos/eventos.module';
+import { FormulariosModule } from './modules/formularios/formularios.module';
 import { PresencasModule } from './modules/presencas/presencas.module';
 import { AcessosModule } from './modules/acessos/acessos.module';
 import { CarteirinhasModule } from './modules/carteirinhas/carteirinhas.module';
@@ -77,6 +78,7 @@ import { IdentidadeVisualModule } from './modules/identidade-visual/identidade-v
     PortalEmpresaModule,
     PortalFiliadoModule,
     EventosModule,
+    FormulariosModule,
     PresencasModule,
     AcessosModule,
     CarteirinhasModule,

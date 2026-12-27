@@ -22,6 +22,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { fraseDaAlteracao } from '../../common/audit/audit.diff';
 
 import {
   AlocacaoManualDto,
@@ -1652,6 +1653,22 @@ export class ColoniaService {
       };
       if (fonte === 'reserva') await tx.coloniaReserva.update({ where: { id }, data: marca });
       else await tx.coloniaSorteioInscricao.update({ where: { id }, data: marca });
+    });
+
+    // É edição de ficha: a Auditoria diz de quem, o quê e de onde veio. Sem isto
+    // ficava a frase genérica da rota ("Mexeu numa reserva da colônia").
+    await this.audit.registrar({
+      userId: ctx.userId ?? null,
+      acao: AcaoAuditoria.UPDATE,
+      entidade: 'Filiado',
+      entidadeId: filiado.id,
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+      descricao: fraseDaAlteracao(
+        `Cadastro de ${filiado.nomeCompleto} atualizado com os dados da ${fonte === 'reserva' ? 'reserva' : 'inscrição no sorteio'} da Colônia de Férias`,
+        snapshot,
+      ),
+      metadata: { origem: 'colonia', fonte, registroId: id, alteracoes: snapshot },
     });
 
     return { filiadoId: filiado.id, nome: filiado.nomeCompleto, alterados: [...sel] };

@@ -47,6 +47,11 @@ export const NAO_AUDITAR: RegExp[] = [
   // "Fulano viu a explicação de Contas Públicas" não responde a pergunta
   // nenhuma que traga alguém à auditoria.
   /\/profile\/guias\//,
+  // Quem responde o link não é da equipe, e a resposta já fica guardada com a
+  // hora: trezentas linhas "Mexeu num formulário" enterrariam o dia inteiro.
+  /\/formulario-publico\//,
+  // A imagem sobe antes de o formulário ser salvo; quem conta é o salvamento.
+  /\/formularios\/imagens/,
 ];
 
 /** Esta requisição merece registro? */
@@ -97,6 +102,7 @@ export const O_QUE_A_ROTA_FAZ: { padrao: RegExp; frase: string }[] = [
   { padrao: /\/auth\/logout/, frase: 'Saiu do sistema' },
   { padrao: /\/usuarios/, frase: 'Mexeu num usuário do sistema' },
   { padrao: /\/eventos/, frase: 'Mexeu num evento' },
+  { padrao: /\/formularios/, frase: 'Mexeu num formulário' },
   { padrao: /\/colonia/, frase: 'Mexeu numa reserva da colônia' },
   { padrao: /\/cobrancas/, frase: 'Mexeu numa cobrança' },
 ];

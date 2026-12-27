@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Header,
   Param,
@@ -32,9 +33,10 @@ import {
   StatusTemporadaDto,
 } from './dto/colonia.dto';
 import { Public } from '../../common/decorators/public.decorator';
-import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ModuloTenant } from '../../common/tenant/modulo-tenant.decorator';
 import { Modulo } from '../../common/permissions/modulo.decorator';
+import { RANK_NIVEL, nivelEfetivo } from '../../common/permissions/permissoes.constants';
 import { conteudoDisposto } from '@core/infra';
 
 @ApiTags('colonia')
@@ -49,6 +51,23 @@ export class ColoniaController {
 
   private ctx(req: Request, userId?: string) {
     return { ip: req.ip, userAgent: req.headers['user-agent'], userId };
+  }
+
+  /**
+   * A FICHA É DO MÓDULO FILIADOS, mesmo aberta por aqui (27/12/2026).
+   *
+   * Estas rotas leem e mudam o CADASTRO DO FILIADO (nome, CPF, telefone,
+   * COREN…) a partir de uma reserva. O `@Modulo` da classe confere só a
+   * colônia: quem cuidava dela e não tinha Filiados mudava a ficha assim mesmo.
+   * Mesmo desenho da audiência, que confere a Agenda antes de criar evento.
+   */
+  private exigirFiliados(user: AuthUser, nivel: 'VISUALIZAR' | 'EDITAR') {
+    if (RANK_NIVEL[nivelEfetivo(user.role, user.permissoes, 'filiados')] >= RANK_NIVEL[nivel]) return;
+    throw new ForbiddenException(
+      nivel === 'EDITAR'
+        ? 'Atualizar o cadastro muda a ficha da pessoa: é preciso ter permissão para editar Filiados.'
+        : 'A comparação mostra dados da ficha da pessoa: é preciso ter permissão para ver Filiados.',
+    );
   }
 
   // -------- Público (exige Temporada Ativa) --------
@@ -165,26 +184,30 @@ export class ColoniaController {
   // Candidatos por nome exatamente igual (para escolher quando há vários).
   @ApiBearerAuth()
   @Get('admin/reservas/:id/candidatos-filiado')
-  candidatosReserva(@Param('id') id: string) {
+  candidatosReserva(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    this.exigirFiliados(user, 'VISUALIZAR');
     return this.service.candidatosPorNome('reserva', id);
   }
 
   @ApiBearerAuth()
   @Get('admin/inscricoes/:id/candidatos-filiado')
-  candidatosInscricao(@Param('id') id: string) {
+  candidatosInscricao(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    this.exigirFiliados(user, 'VISUALIZAR');
     return this.service.candidatosPorNome('inscricao', id);
   }
 
   // Prévia (antes/depois) antes de aplicar. `filiadoId` opcional (candidato escolhido).
   @ApiBearerAuth()
   @Get('admin/reservas/:id/comparar-filiado')
-  compararReserva(@Param('id') id: string, @Query('filiadoId') filiadoId?: string) {
+  compararReserva(@Param('id') id: string, @CurrentUser() user: AuthUser, @Query('filiadoId') filiadoId?: string) {
+    this.exigirFiliados(user, 'VISUALIZAR');
     return this.service.preverSincronizacao('reserva', id, filiadoId);
   }
 
   @ApiBearerAuth()
   @Get('admin/inscricoes/:id/comparar-filiado')
-  compararInscricao(@Param('id') id: string, @Query('filiadoId') filiadoId?: string) {
+  compararInscricao(@Param('id') id: string, @CurrentUser() user: AuthUser, @Query('filiadoId') filiadoId?: string) {
+    this.exigirFiliados(user, 'VISUALIZAR');
     return this.service.preverSincronizacao('inscricao', id, filiadoId);
   }
 
@@ -194,11 +217,11 @@ export class ColoniaController {
   sincronizarReserva(
     @Param('id') id: string,
     @Body() dto: SincronizarFiliadoDto,
-    @CurrentUser('id') userId: string,
-    @CurrentUser('nome') autor: string,
+    @CurrentUser() user: AuthUser,
     @Req() req: Request,
   ) {
-    return this.service.sincronizarFiliado('reserva', id, dto.campos, this.ctx(req, userId), autor, dto.filiadoId);
+    this.exigirFiliados(user, 'EDITAR');
+    return this.service.sincronizarFiliado('reserva', id, dto.campos, this.ctx(req, user.id), user.nome, dto.filiadoId);
   }
 
   @ApiBearerAuth()
@@ -206,11 +229,11 @@ export class ColoniaController {
   sincronizarInscricao(
     @Param('id') id: string,
     @Body() dto: SincronizarFiliadoDto,
-    @CurrentUser('id') userId: string,
-    @CurrentUser('nome') autor: string,
+    @CurrentUser() user: AuthUser,
     @Req() req: Request,
   ) {
-    return this.service.sincronizarFiliado('inscricao', id, dto.campos, this.ctx(req, userId), autor, dto.filiadoId);
+    this.exigirFiliados(user, 'EDITAR');
+    return this.service.sincronizarFiliado('inscricao', id, dto.campos, this.ctx(req, user.id), user.nome, dto.filiadoId);
   }
 
   @ApiBearerAuth()
