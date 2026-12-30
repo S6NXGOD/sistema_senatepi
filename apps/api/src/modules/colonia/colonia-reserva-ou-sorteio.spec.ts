@@ -1,5 +1,5 @@
 import { PessoaDaColonia, mesmaPessoa } from './colonia-regras';
-import { JaTemReserva } from './colonia.service';
+import { EmFilaDeSorteio, JaTemReserva } from './colonia.service';
 import { CTX, Linha, cpfDe, de, janeiro2027, pessoa } from './fixture-janeiro-2027';
 
 /**
@@ -123,6 +123,122 @@ describe('a porta do sorteio', () => {
     await j.colonia.cancelarReserva(r.id, {}, CTX);
     await j.inscrever('l1', 1);
     expect(j.fila('l1')).toHaveLength(1);
+  });
+});
+
+/**
+ * "Quem tá participando do sorteio não pode participar da reserva direta: ou é
+ * um ou é outro" (30/12/2026). Quem está no sorteio pode TROCAR — a tela
+ * pergunta, e o sim o tira das filas. O furo: a pergunta era feita ao CPF, e
+ * quem reservava com o CPF de um parente ficava com a vaga e no sorteio — ou
+ * com duas vagas.
+ */
+describe('a porta da reserva direta', () => {
+  const comOutroCpf = (n: number) => ({ ...pessoa(n), cpf: cpfDe(777) });
+  const reservar = (j: ReturnType<typeof janeiro2027>, quartoId: string, dados: Linha) =>
+    j.colonia.criarReservaDireta({ ...dados, slug: 'janeiro-2027', loteId: quartoId.slice(0, 2), quartoId } as any, CTX);
+
+  it.each<[string, (n: number) => Linha]>([
+    ['com o próprio CPF', pessoa],
+    ['com o CPF de outra pessoa', comOutroCpf],
+  ])('quem está no sorteio é perguntado antes, e nada muda até o sim — %s', async (_c, dados) => {
+    const j = janeiro2027();
+    await j.inscrever('l1', 1);
+    await j.inscrever('l4', 1);
+    const antes = j.vivas().length;
+    const erro: any = await reservar(j, 'l3q4', dados(1)).catch((e) => e);
+    expect(erro).toBeInstanceOf(EmFilaDeSorteio);
+    expect(erro.getStatus()).toBe(409);
+    expect(erro.getResponse()).toMatchObject({ codigo: 'EM_FILA_DE_SORTEIO', lotes: [1, 4] });
+    expect(j.vivas()).toHaveLength(antes);
+    expect([j.fila('l1').length, j.fila('l4').length]).toEqual([1, 1]);
+
+    const r = await reservar(j, 'l3q4', { ...dados(1), sairDasFilas: true });
+    expect(r).toMatchObject({ quartoId: 'l3q4', saiuDasFilas: [1, 4] });
+    expect(j.b.t.inscricoes.map((i) => [i.status, i.motivoSaida])).toEqual([
+      ['CANCELADO', 'Reservou direto no Lote 3'], ['CANCELADO', 'Reservou direto no Lote 3'],
+    ]);
+    // E não volta ao sorteio com nenhum dos dois CPFs.
+    for (const d of [pessoa(1), comOutroCpf(1)])
+      await expect(j.colonia.entrarNoSorteio(inscricao('l5', d), CTX)).rejects.toThrow(JaTemReserva);
+  });
+
+  it('o outro CPF fica na auditoria; a página pública não o recebe', async () => {
+    const j = janeiro2027();
+    await j.inscrever('l1', 1);
+    const r = await reservar(j, 'l3q4', { ...comOutroCpf(1), sairDasFilas: true });
+    expect(j.b.auditoria.at(-1)!.metadata).toMatchObject({ cpf: cpfDe(777), estavaNaFilaComOutroCpf: [cpfDe(1)] });
+    expect(JSON.stringify(r)).not.toContain(cpfDe(1));
+  });
+
+  it('duas vezes na mesma fila, com dois CPFs: o lote é dito uma vez, e as duas inscrições saem', async () => {
+    const j = janeiro2027();
+    jaInscrita(j, 'i1', 'l1', pessoa(1));
+    jaInscrita(j, 'i2', 'l1', comOutroCpf(1));
+    const erro: any = await j.reservar('l3q4', 1).catch((e) => e);
+    expect(erro.getResponse()).toMatchObject({ lotes: [1], message: expect.stringContaining('do Lote 1.') });
+    expect((await reservar(j, 'l3q4', { ...pessoa(1), sairDasFilas: true })).saiuDasFilas).toEqual([1]);
+    expect(j.fila('l1')).toHaveLength(0);
+  });
+
+  it('o suplente que ainda espera também é perguntado', async () => {
+    const j = janeiro2027();
+    jaInscrita(j, 's1', 'l1', pessoa(1), { status: 'NAO_SORTEADO', posicaoSuplente: 1 });
+    await expect(reservar(j, 'l3q4', comOutroCpf(1))).rejects.toThrow(EmFilaDeSorteio);
+  });
+
+  it.each<[string, (n: number) => Linha]>([
+    ['com o próprio CPF', pessoa],
+    ['com o CPF de outra pessoa', comOutroCpf],
+  ])('uma vaga por pessoa: a segunda reserva é recusada, sabendo por quê — %s', async (_c, dados) => {
+    const j = janeiro2027();
+    await j.reservar('l3q4', 1);
+    const antes = j.vivas().length;
+    // Nem o "sim" da troca passa por cima.
+    const erro: any = await reservar(j, 'l3q5', { ...dados(1), sairDasFilas: true }).catch((e) => e);
+    expect(erro).toBeInstanceOf(JaTemReserva);
+    expect(erro.getResponse()).toMatchObject({ codigo: 'JA_TEM_RESERVA', message: expect.stringContaining('fale com a secretaria') });
+    expect(erro.getResponse().message).not.toContain('sorteio');
+    expect(j.vivas()).toHaveLength(antes);
+    expect(j.b.auditoria.at(-1)!.descricao).toContain('Reserva direta NEGADA: Você já tem uma reserva');
+  });
+
+  it('quem ganhou no sorteio, ou foi alocado pela diretoria, já tem a vaga', async () => {
+    const j = janeiro2027();
+    await j.inscrever('l1', 1);
+    await j.colonia.realizarSorteio('l1', CTX);
+    await j.alocar('l4q1', 2);
+    for (const n of [1, 2]) await expect(reservar(j, 'l3q4', comOutroCpf(n))).rejects.toThrow(JaTemReserva);
+  });
+
+  it('o casal que divide o telefone fica com as duas coisas: um no sorteio, o outro com a reserva', async () => {
+    const j = janeiro2027();
+    await j.inscrever('l1', 1);
+    const r = await reservar(j, 'l3q4', { ...pessoa(2), telefone: pessoa(1).telefone, dataNascimento: '1980-01-01' });
+    expect(r.saiuDasFilas).toEqual([]);
+    expect(j.fila('l1')).toHaveLength(1);
+    // E dois quartos, um de cada.
+    await reservar(j, 'l3q5', { ...pessoa(3), telefone: pessoa(1).telefone, dataNascimento: '1981-01-01' });
+    expect(j.vivas('l3')).toHaveLength(5);
+  });
+
+  it('cancelada a reserva, a pessoa reserva de novo', async () => {
+    const j = janeiro2027();
+    const r = await j.reservar('l3q4', 1);
+    await j.colonia.cancelarReserva(r.id, {}, CTX);
+    expect(await reservar(j, 'l3q5', comOutroCpf(1))).toMatchObject({ quartoId: 'l3q5' });
+  });
+
+  it('sorteada no mesmo instante, com o outro CPF: a inscrição contemplada não vira cancelada', async () => {
+    const j = janeiro2027();
+    await j.inscrever('l1', 1);
+    const criar = j.b.prisma.coloniaReserva.create;
+    j.b.prisma.coloniaReserva.create = async (a: Linha) => {
+      j.b.t.inscricoes[0].status = 'SORTEADO';
+      return criar(a);
+    };
+    await reservar(j, 'l3q4', { ...comOutroCpf(1), sairDasFilas: true });
+    expect(j.b.t.inscricoes[0]).toMatchObject({ status: 'SORTEADO', motivoSaida: null });
   });
 });
 
