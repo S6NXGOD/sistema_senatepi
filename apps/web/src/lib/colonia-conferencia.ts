@@ -136,7 +136,7 @@ export function avisoDeQuemReserva(data: Disponibilidade | undefined): string | 
   return `É uma vaga por pessoa: com esta reserva você não participa ${quais}.`;
 }
 
-/** O servidor recusou a inscrição porque a pessoa já tem reserva: a frase dele. null = o erro é outro. */
+/** O servidor recusou a inscrição ou a reserva porque a pessoa já tem uma: a frase dele. null = o erro é outro. */
 export function jaTemReservaNoErro(e: unknown): string | null {
   const r = (e as { response?: { status?: number; data?: { codigo?: unknown; message?: unknown } } } | null)?.response;
   if (r?.status !== 409 || r.data?.codigo !== 'JA_TEM_RESERVA') return null;

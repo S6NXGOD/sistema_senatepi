@@ -106,7 +106,7 @@ export function CheckoutModal({
   // pessoa decide — reservar e sair da fila, ou continuar no sorteio.
   const [naFila, setNaFila] = useState<number[] | null>(null);
   const sairDasFilas = useRef(false);
-  // Quem tem reserva não entra no sorteio: a recusa fica na tela, com o caminho.
+  // Quem tem reserva não entra no sorteio nem reserva de novo: a recusa fica na tela, com o caminho.
   const [jaTemReserva, setJaTemReserva] = useState<string | null>(null);
   // Depois do envio: as filas que deixou (reserva) ou em que também concorre (inscrição).
   const [recado, setRecado] = useState<string | null>(null);
@@ -212,7 +212,7 @@ export function CheckoutModal({
         setNaFila(filas);
         return;
       }
-      const recusa = tipo === 'SORTEIO' ? jaTemReservaNoErro(e) : null;
+      const recusa = jaTemReservaNoErro(e);
       if (recusa) {
         setJaTemReserva(recusa);
         return;

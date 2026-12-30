@@ -108,7 +108,7 @@ describe.each([
   });
 
   it('muita gente ao mesmo tempo é um pedido só, e fora do cache do Next', async () => {
-    await Promise.all(Array.from({ length: 30 }, ler));
+    await Promise.all(Array.from({ length: 30 }, () => ler()));
     agora += 15_000;
     await ler();
     expect(buscar).toHaveBeenCalledTimes(1);
